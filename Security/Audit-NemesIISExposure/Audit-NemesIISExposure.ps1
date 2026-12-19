@@ -1,13 +1,14 @@
 <#
 .SYNOPSIS
-    Audits a Windows device for NemesIIS (CVE-2026-142748) and iis2bleed
-    (CVE-2026-145705) exposure on IIS.
+    Audits a Windows device for NemesIIS (CVE-2026-142748), iis2bleed
+    (CVE-2026-145705) and IIS CVE-2026-105519 exposure.
 
 .DESCRIPTION
     Finds IIS sites that run classic ASP.NET, checks the December 2026 .NET
-    and Windows fixes and when they took effect, and looks for signs of
-    exploitation and persistence in IIS logs, event logs and folders. Ends
-    with what to do. Read-only: it changes nothing on the device.
+    and Windows fixes and when a restart applied them, and looks for signs of
+    exploitation and persistence in IIS logs, event logs, Microsoft Defender
+    and folders. Ends with what to do. Read-only: it changes nothing on the
+    device.
 
     Runs two ways from the same file:
       Interactive  Run it yourself in an elevated PowerShell window. Shows
@@ -53,84 +54,133 @@
 .NOTES
     Settings in RMM mode come from parameters first, then from an environment
     variable named LookbackDays, then the default.
+    Needs PowerShell 5.1. On an older host (Server 2012 and 2012 R2 ship 4.0)
+    it stops at once: FAILED when IIS is installed, because Microsoft has no
+    NemesIIS fix for those versions, otherwise OK.
 
-    Fix data from the MSRC December 2026 security update data (CVRF 2026-Dec),
-    retrieved 2026-12-09:
+    Fix data from the MSRC update guide API and the Microsoft Security blog of
+    2026-12-11 (updated 2026-12-15), retrieved 2026-12-19:
       NemesIIS .NET fixed builds: 3.5 2.0.50727.8990 (1607 and Server 2016),
       2.0.50727.9077 (1809 and Server 2019), 2.0.50727.9192 (all others);
       4.6.2 to 4.7.2 4.7.4152.0; 4.8 4.8.4813.0; 4.8.1 4.8.9366.0 and
-      4.8.10011.0 on Windows 11 26H2. No fix for Windows Server 2012/2012 R2.
+      4.8.10011.0 on Windows 11 26H2. No fix for Windows Server 2012/2012 R2
+      or Windows 11 23H2 and earlier.
       iis2bleed fixed Windows builds: 17763.9623, 19044.7940, 19045.7940,
       20348.6016, 26100.10248 (client), 26100.34029 (Server 2025), 26200.10248,
       26300.10248, 28000.3779. Hotpatch KBs: KB5135659, KB5134633. Microsoft
       lists no iis2bleed fix for Server 2016, Server 2012 or Windows 11 23H2;
       the audit never reports those as patched.
+      CVE-2026-105519 out-of-band update (2026-12-10, contains the 2026-12-08
+      fixes): 14393.9784, 17763.9625, 19044.7943, 19045.7943, 20348.6019,
+      26100.10251 (client), 26100.34034 (Server 2025), 26200.10251,
+      26300.10251, 28000.3782. Hotpatch KBs: KB5143587, KB5143588. It needs an
+      application that uses ASP.NET Forms authentication or URL authorization
+      (MSRC FAQ).
+    Microsoft says every fix needs a full restart: restarting IIS or recycling
+    application pools is not enough. A .NET fix counts as active only from the
+    first restart after it was installed. When System.Web.dll is the only
+    install evidence and it was created within 30 minutes after the last boot,
+    that restart put it in place.
     The MSRC data gives a fixed build per update but no file list. This audit
     compares it with the file version of System.Web.dll. When that file is
     older but the update is installed and the device restarted since, the
     result is "could not be confirmed by file version", not a failure.
     A .NET cumulative update titled "Cumulative Update for .NET Framework" and
-    installed on or after 2026-12-08 counts as install evidence. Its KB numbers
-    are not hard-coded because they could not be verified.
-    The fix counts as active from the first restart after it was installed,
-    or from the latest IIS worker start when every worker started after it.
+    installed on or after 2026-12-08 counts as install evidence only for the
+    .NET versions its title names (4.8.1, 4.8, 4.6.2 to 4.7.2, or 3.5).
     The install time comes from the update history time for the KB, then a .NET
     cumulative update in the history, then the creation time of System.Web.dll,
     then the hotfix list. The hotfix list has a date only: the install counts as
-    the end of that day for the attack timing test, and a restart or worker
-    start on that same day is reported as "restart could not be confirmed".
+    the end of that day for the attack timing test, and a restart on that same
+    day is reported as "restart could not be confirmed".
     Verified on Microsoft Learn (2026-12): AppContextSwitchOverrides in the
     web.config runtime element and the AppContext.SetSwitch appSettings key set
-    Switch.System.IO.UseLegacyPathHandling. Apps that target .NET 4.6.1 or
-    earlier use legacy path handling by default. HTTP.sys turns HTTP/2 off when
-    EnableHttp2Tls is 0. Release key 533320 or higher is .NET 4.8.1. Event 4688
-    has the creator process name only from version 2 (Windows 10 and Server
-    2016). ViewState verification failure is ASP.NET event code 4009. HTTP.sys
-    error logs go to the HTTPERR folder under ErrorLoggingDir, in UTC.
-    The Application event ID for event code 4009 is not documented on Microsoft
-    Learn, so ASP.NET events are matched on event code 4009 instead of an ID.
-    Vendors believe the attack relies on legacy path handling; this is not
-    confirmed, so turning it off is reported as a possible mitigation only.
-    Attack patterns per Searchlight Cyber, Wiz and CERT-EU advisories (2026-12)
-    and a field review. High confidence (can fail the audit): a curly or
+    Switch.System.IO.UseLegacyPathHandling; the registry value of that name
+    (string true or false) under SOFTWARE\Microsoft\.NETFramework\AppContext,
+    or its WOW6432Node copy for 32-bit pools, sets it for every .NET app. Apps
+    that target .NET 4.6.1 or earlier use legacy path handling by default.
+    HTTP.sys turns HTTP/2 off when EnableHttp2Tls is 0; IIS supports HTTP/2
+    over TLS only, and HTTP/3 is opt-in (EnableHttp3 = 1). Release key 533320
+    or higher is .NET 4.8.1. Event 4688 has the creator process name only from
+    version 2 (Windows 10 and Server 2016). ViewState verification failure is
+    ASP.NET event code 4009. HTTP.sys error logs go to the HTTPERR folder under
+    ErrorLoggingDir, in UTC.
+    Microsoft lists turning off legacy path handling and removing
+    urlLinePragmas="true" as interim steps for NemesIIS (machine.config, the
+    root web.config, the registry or the site). Beazley reports it blocks only
+    the path traversal stage, and Bitdefender saw the switch have no effect on
+    a site with no target framework, so it is reported as a partial step.
+    Attack patterns per Microsoft, Searchlight Cyber, Huntress, Wiz and CERT-EU
+    (2026-12). High confidence (can fail the audit): a straight, curly or
     fullwidth quote followed by ,1), the ASP.NET admin page path, a WinSxS path
-    to default.aspx, VB.NET code (Shared Sub New, Sub R(__ctrl)), a GET for
-    /o_ and six letters or digits .txt, and a cookieless token with path
-    traversal. Low confidence (warning only): a lone curly quote or line
-    separator, a path of 250 to 298 characters where one character makes up 80
-    percent or more of it, and a question mark in the path.
+    to default.aspx, VB.NET code (Shared Sub New, Sub R(__ctrl), #Const P=1), a
+    GET for /o_ and six letters or digits .txt, a cookieless token with path
+    traversal (also the CVE-2026-105519 request shape) and the User-Agent
+    autohunt/ of the NemesIIS worm. Low confidence (warning only): a lone curly
+    quote or line separator, a path of 250 to 298 characters where one
+    character makes up 80 percent or more of it, and a question mark in the
+    path. All high confidence requests are timed against the NemesIIS fix.
     iis2bleed: 206 replies within 10 minutes after the same client's 8.3 short
-    name 404. Clients behind a shared proxy can match by coincidence.
+    name 404. Clients behind a shared proxy can match by coincidence. Crashes
+    with bugcheck 0x3B or 0x12E (System event 1001) are listed as a warning.
+    A missing iis2bleed fix fails the audit when HTTP/2 or HTTP/3 is on and a
+    hard-coded machine key exists, because the leaked web.config then leads to
+    code execution; otherwise it warns.
     Process creation is read from Security event 4688 and Sysmon event 1. A
     parent that ends in \inetsrv\w3wp.exe, or the .NET vbc.exe or csc.exe
     compiler, is matched without regard to case. vbc.exe started by w3wp.exe is
     listed for review, because Visual Basic sites start it legitimately.
+    Microsoft Defender detections IISNemes, IISMemLeak and IISLeak (named in the
+    Microsoft Security blog) fail the audit. Defender exclusions that cover
+    Temporary ASP.NET Files, inetpub, inetsrv, Windows Temp or w3wp.exe warn,
+    because Microsoft advises removing them.
     Persistence: Security events 4720, 4732 (Administrators) and 4698, System
-    event 7045, task files and IIS global modules outside the Windows inetsrv,
-    .NET Framework and Program Files\IIS folders or changed in the period.
+    event 7045, task files, IIS global modules outside the Windows inetsrv,
+    .NET Framework and Program Files\IIS folders or changed in the period, and
+    preStartInitList.web files changed in the period.
+    Known attack artifacts are checked whatever their date. Fail (published by
+    Microsoft): tasks WinDefUpd and WinDefUpdBoot, web shells sh.aspx and _vti_
+    and six hex digits .aspx (Huntress). Warn (other vendor reports): tasks
+    UpdateIntegrity, MicrosoftEdgeUpdateTask and four hex digits,
+    DeviceHealth\D and ten hex digits; ProgramData\netsvc and DeviceHealth_
+    folders; svchost.exe and KB*.tmp in Windows\Temp; an account named nmsadm.
     IIS logs a request when it finishes, so a compiled App_Web file counts as
     attack code when created from 120 seconds before to 60 seconds after a high
     confidence request. Five or more App_Web versions of one page in one
     Temporary ASP.NET Files folder in the period are reported as a strong sign
-    of the attack, with or without IIS logs (seen on a compromised server: 53
-    versions of default.aspx in seven hours). The App_Web file name pattern
-    (App_Web_page.aspx.hash.random.dll) is from field data, not documentation.
+    of the attack, with or without IIS logs, because each attack request can
+    compile a new version of the page. The App_Web file name pattern
+    (App_Web_page.aspx.hash.random.dll) is observed behavior, not documented.
     Temp folders: Windows\Temp and the profile Temp folder of each application
     pool. Any new file owned by an IIS application pool identity (SIDs that
     start with S-1-5-82-) is listed with its owner.
     Persistence, Temp and changed web file findings warn only alongside an
     attack signal: a high confidence request, compiled attack code, IIS running
-    command tools, exploit command lines, iis2bleed probing or repeated page
-    compiles. Without one they are listed for information only. An IIS global
-    module outside the usual folders, and Temp files named gp.exe or o_ and six
+    command tools, exploit command lines, iis2bleed probing, repeated page
+    compiles, a Defender detection or a known artifact published by Microsoft.
+    Without one they are listed for information only. An IIS global module
+    outside the usual folders, and Temp files named gp.exe or o_ and six
     letters or digits .txt, always warn.
     Time and count limits: Windows Update history 60 seconds, IIS and HTTP.sys
     log search 15 minutes, event log searches 5 minutes, web file search
-    200,000 files, Temp folders and ASP.NET temporary files 100,000 files each,
-    event lists 5,000 events, 100 distinct command lines per tool. Event logs
-    are read newest first, so a search that stops early says how far back it
-    got. Events that cannot be read are skipped and counted. Every search says
-    in the output when it stops early.
+    200,000 files, Temp folders, task files and ASP.NET temporary files 100,000
+    files each, event lists 5,000 events, 100 distinct command lines per tool.
+    Event logs are read newest first, so a search that stops early says how
+    far back it got. Events that cannot be read are skipped and counted. Every
+    search says in the output when it stops early.
+    A log file that fails partway is listed with its error and warns; matches
+    found before the error are kept. A request counts as before the fix only
+    when its own log time is earlier than the moment the fix took effect.
+    A 32-bit host relaunches the script in 64-bit PowerShell. If that is not
+    possible, System32 folders (inetsrv, Tasks, the HTTP.sys error logs) are
+    read through Sysnative, and registry reads use the 64-bit view.
+    Worst case run time is about 40 minutes on a large, busy server (log search
+    15 minutes, four event searches up to 5 minutes each, update history 1
+    minute, then file scans). Most servers finish in a few minutes. Give it a
+    timeout of at least 60 minutes in your RMM.
+    KB numbers are as of the fix data date above; later cumulative updates
+    replace them. The build and file version checks stay correct, and What To
+    Do says a later cumulative update also works.
     All times are device local time, formatted yyyy-MM-dd HH:mm.
     Exit 1 when the device is vulnerable, shows signs of compromise, or the
     audit cannot run. Exit 0 otherwise. Warnings print "Result: WARNING".
@@ -173,6 +223,34 @@ param(
 )
 
 $ProgressPreference = 'SilentlyContinue'
+
+# Stop with a clear result before PowerShell 5 features are used. Server 2012 and
+# 2012 R2 ship PowerShell 4.0, and Microsoft has no NemesIIS fix for them.
+if ($PSVersionTable.PSVersion.Major -lt 5) {
+    $legacyVersion = $PSVersionTable.PSVersion.ToString()
+    $legacyStamp = Get-Date -Format 'yyyy-MM-dd'
+    $legacyIis = ($null -ne (Get-Service -Name 'W3SVC' -ErrorAction SilentlyContinue))
+    Write-Host '=== NemesIIS and iis2bleed Exposure Audit ==='
+    if ($legacyIis) {
+        Write-Host 'Result: FAILED. IIS is installed on a Windows version that has no'
+        Write-Host '        NemesIIS fix, and PowerShell is too old for the full audit'
+        Write-Host "        (found $legacyVersion, needs 5.1). Treat this server as"
+        Write-Host '        exposed if any site runs classic ASP.NET.'
+        $legacyValue = ("FAIL: IIS on OS with no NemesIIS fix | PS $legacyVersion | " +
+            $legacyStamp)
+        $legacyExit = 1
+    }
+    else {
+        Write-Host 'Result: OK. Not affected. IIS is not installed, so NemesIIS and'
+        Write-Host '        iis2bleed cannot reach this device. The full audit needs'
+        Write-Host "        PowerShell 5.1 (found $legacyVersion)."
+        $legacyValue = "OK: not affected, no IIS | $legacyStamp"
+        $legacyExit = 0
+    }
+    Write-Host ''
+    Write-Host "Status: $legacyValue"
+    exit $legacyExit
+}
 
 # Relaunch under 64-bit PowerShell so the registry and System32 are not redirected.
 $isWow64Session = [Environment]::Is64BitOperatingSystem -and
@@ -220,6 +298,7 @@ $ComponentTitle = 'NemesIIS and iis2bleed Exposure Audit'
 $MutexName = 'Global\NemesIISExposureAudit'
 $NemesCve = 'CVE-2026-142748'
 $BleedCve = 'CVE-2026-145705'
+$IisCve = 'CVE-2026-105519'
 $DefaultLookbackDays = 14
 $MaxLookbackDays = 90
 $MaxLineLength = 80
@@ -239,19 +318,27 @@ $PaddingShare = 0.8
 $MaxReadFailures = 50
 $BleedWindowMinutes = 10
 $FixReleaseUtc = [datetime]::new(2026, 12, 8, 0, 0, 0, [DateTimeKind]::Utc)
+$StartupGraceMinutes = 30
+$FileTimeSource = 'the creation time of System.Web.dll'
 $PendingNote = ('A restart is also pending. If this update was just installed, run ' +
     'this audit again after the restart.')
 $PathBreaks = [char[]]@('\', '/')
 $BreakCharacters = [char[]]@('_', '.', '-', ',', ':')
 $WebFileExtensions = @('.aspx', '.ashx', '.asmx', '.asax', '.ascx', '.svc', '.config',
     '.dll', '.asp', '.cshtml', '.vbhtml', '.exe', '.bat', '.cmd', '.ps1')
-$TempExtensions = @('.exe', '.dll', '.bat', '.cmd', '.ps1')
+# A 32-bit host sees SysWOW64 under System32; Sysnative reaches the real folder.
+$NativeSystem32 = Join-Path -Path $env:windir -ChildPath 'System32'
+if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    $NativeSystem32 = Join-Path -Path $env:windir -ChildPath 'Sysnative'
+}
+$FixDataVerified = '2026-12-19'
 $CommandTools = @('cmd.exe', 'powershell.exe', 'pwsh.exe', 'whoami.exe', 'net.exe',
     'net1.exe', 'nltest.exe', 'nslookup.exe', 'systeminfo.exe', 'ipconfig.exe',
     'tasklist.exe', 'quser.exe', 'query.exe', 'certutil.exe', 'bitsadmin.exe',
     'rundll32.exe', 'regsvr32.exe', 'mshta.exe', 'cscript.exe', 'wscript.exe',
     'wmic.exe', 'curl.exe', 'reg.exe', 'sc.exe', 'schtasks.exe', 'hostname.exe',
-    'ping.exe', 'dsquery.exe', 'netstat.exe', 'route.exe', 'findstr.exe', 'arp.exe')
+    'ping.exe', 'dsquery.exe', 'netstat.exe', 'route.exe', 'findstr.exe', 'arp.exe',
+    'msbuild.exe')
 $WorkerPattern = '\\inetsrv\\w3wp\.exe$'
 $CompilerPattern = '\\Microsoft\.NET\\Framework(?:64)?\\v[\d.]+\\(?:vbc|csc)\.exe$'
 
@@ -260,15 +347,16 @@ $CompilerPattern = '\\Microsoft\.NET\\Framework(?:64)?\\v[\d.]+\\(?:vbc|csc)\.ex
 $QuoteText = '[\u201C\u201D\uFF02]|%E2%80%9[CD]|%EF%BC%82|(?<!%80)%9[34]'
 $GapText = '(?:\+|%20|\s)*'
 $HighPatterns = [ordered]@{
-    'a quote followed by ,1)'                = ("(?:$QuoteText)$GapText(?:,|%2C)" +
+    'a quote followed by ,1)'                = ("(?:$QuoteText|`"|%22)$GapText(?:,|%2C)" +
         "${GapText}1$GapText(?:\)|%29)")
     'the ASP.NET admin page path'            = 'aspnet_webadmin'
     'a WinSxS path to default.aspx'          = ('WinSxS(?:/|\\|%2F|%5C)[^ ]*?' +
         'default\.aspx')
     'VB.NET code'                            = ('Shared(?:\+|%20| )Sub(?:\+|%20| )New|' +
-        'Sub(?:\+|%20| )R(?:\(|%28)__ctrl(?:\)|%29)')
+        'Sub(?:\+|%20| )R(?:\(|%28)__ctrl(?:\)|%29)|' +
+        '(?:#|%23)Const(?:\+|%20| )P(?:=|%3D)1')
     'a cookieless token with path traversal' = ('\([A-Z]\([^)]*\)\).*' +
-        '(?:\.\.[\\/]|/\.\.\./|%2E%2E)')
+        '(?:\.\.[\\/]|/\.\.\./|%2E%2E|\.\.(?:\?| |$))')
 }
 $LowPatterns = [ordered]@{
     'a curly or fullwidth quote' = $QuoteText
@@ -279,6 +367,8 @@ $OutputFileName = 'a request for an o_ output file'
 $LongPathName = 'a padded path of 250 to 298 characters'
 $QuestionName = 'a question mark inside the path'
 $ShortNamePattern = '~\d'
+$AgentPattern = 'autohunt/'
+$AgentName = 'the NemesIIS Autohunt worm User-Agent'
 
 # Command line text that only the published exploit tooling produces.
 $CommandMarkers = [ordered]@{
@@ -286,6 +376,25 @@ $CommandMarkers = [ordered]@{
     'the text NEMESIIS-RCE:'                      = 'NEMESIIS-RCE:'
     'set /a with an 8 digit number minus 1'       = 'set\s+/a\s+"?\d{8}\s*-\s*1(?!\d)'
 }
+
+# Microsoft Defender detection names published for NemesIIS and CVE-2026-105519.
+$DefenderThreatPattern = 'IISNemes|IISMemLeak|IISLeak'
+
+# Defender exclusions that would hide the attack: ASP.NET compile folders, IIS
+# folders, Windows Temp and the IIS worker process.
+$ExclusionRiskPattern = ('Temporary ASP\.NET Files|\\inetpub(?:\\|$)|' +
+    '\\inetsrv(?:\\|$)|\\Windows\\Temp(?:\\|$)|(?:^|\\)w3wp\.exe$')
+
+# Crash codes reported when iis2bleed requests crash HTTP.sys (0x3B and 0x12E).
+$BugCheckPattern = 'bugcheck was:\s*0x0*(?:3b|12e)\b'
+
+# Names and places that NemesIIS attackers are reported to leave behind. Strong
+# items fail the audit; weaker ones, which another tool could share, warn.
+$KnownAccount = 'nmsadm'
+$StrongTaskPattern = '^(?:WinDefUpd|WinDefUpdBoot)$'
+$WeakTaskPattern = '^(?:UpdateIntegrity|MicrosoftEdgeUpdateTask[0-9a-f]{4})$'
+$WeakTaskPathPattern = '^\\Microsoft\\Windows\\DeviceHealth\\D[0-9a-f]{10}$'
+$WebShellPattern = '^(?:_vti_[0-9a-f]{6}\.aspx|sh\.aspx)$'
 
 # December 2026 .NET Framework update for NemesIIS, keyed by build and branch.
 # Branch 3.5 shares the 4.x update except on the builds listed for it.
@@ -301,12 +410,36 @@ $NetUpdateKbs = @{
     '19045|4.8.1' = 'KB5137285'
     '20348|4.8'   = 'KB5137287'
     '20348|4.8.1' = 'KB5137284'
-    '22631|4.8.1' = 'KB5137286'
     '26100|4.8.1' = 'KB5137282'
     '26200|4.8.1' = 'KB5137282'
     '26300|4.8.1' = 'KB5137299'
     '28000|3.5'   = 'KB5138063'
     '28000|4.8.1' = 'KB5137297'
+}
+
+# December 10 2026 out-of-band Windows update for CVE-2026-105519 in IIS, keyed by
+# build. It also contains the December 8 fixes, so it fixes iis2bleed too.
+$IisFixes = @{
+    '14393'        = [pscustomobject]@{ Kb = 'KB5143581'; Ubr = 9784
+        HotpatchKb = ''; HotpatchUbr = 0 }
+    '17763'        = [pscustomobject]@{ Kb = 'KB5143582'; Ubr = 9625
+        HotpatchKb = ''; HotpatchUbr = 0 }
+    '19044'        = [pscustomobject]@{ Kb = 'KB5143583'; Ubr = 7943
+        HotpatchKb = ''; HotpatchUbr = 0 }
+    '19045'        = [pscustomobject]@{ Kb = 'KB5143583'; Ubr = 7943
+        HotpatchKb = ''; HotpatchUbr = 0 }
+    '20348'        = [pscustomobject]@{ Kb = 'KB5143584'; Ubr = 6019
+        HotpatchKb = ''; HotpatchUbr = 0 }
+    '26100-Client' = [pscustomobject]@{ Kb = 'KB5143579'; Ubr = 10251
+        HotpatchKb = 'KB5143587'; HotpatchUbr = 10187 }
+    '26100-Server' = [pscustomobject]@{ Kb = 'KB5143580'; Ubr = 34034
+        HotpatchKb = 'KB5143588'; HotpatchUbr = 33922 }
+    '26200'        = [pscustomobject]@{ Kb = 'KB5143579'; Ubr = 10251
+        HotpatchKb = 'KB5143587'; HotpatchUbr = 10187 }
+    '26300'        = [pscustomobject]@{ Kb = 'KB5143579'; Ubr = 10251
+        HotpatchKb = 'KB5143587'; HotpatchUbr = 10187 }
+    '28000'        = [pscustomobject]@{ Kb = 'KB5143578'; Ubr = 3782
+        HotpatchKb = ''; HotpatchUbr = 0 }
 }
 
 # December 2026 Windows cumulative update for iis2bleed, keyed by build.
@@ -334,6 +467,8 @@ $WindowsFixes = @{
 $report = [System.Collections.Generic.List[string]]::new()
 $actions = [System.Collections.Generic.List[string]]::new()
 $invariant = [System.Globalization.CultureInfo]::InvariantCulture
+
+
 # Helper: split text into lines of at most 80 characters without cutting any text.
 # Breaks at a space when it can, then after a path or name separator, and only
 # as a last resort inside a word. Lead indents the first line, Indent the rest.
@@ -476,7 +611,6 @@ function Get-IntegerSetting {
     $script:InvalidInputs.Add("$Name='$rawValue' was ignored, using $Default")
     return $Default
 }
-
 # Helper: read a value from the 64-bit registry view, or nothing when absent.
 # A 32-bit PowerShell host would otherwise see the redirected SOFTWARE hive.
 function Get-RegistryValue {
@@ -651,7 +785,8 @@ function Get-TargetFramework {
 # Child applications inherit appSettings and httpRuntime from the site root, but
 # the runtime element is read only from the application's own web.config.
 function Get-LegacyPathState {
-    param([string]$Runtime, [object]$AppConfig, [object]$RootConfig)
+    param([string]$Runtime, [object]$AppConfig, [object]$RootConfig,
+        [object]$ServerSwitch = $null)
 
     if ($Runtime -eq 'v2.0') {
         return [pscustomobject]@{
@@ -665,22 +800,32 @@ function Get-LegacyPathState {
             Reason = 'web.config could not be read'
         }
     }
+    $target = Get-TargetFramework -Config $AppConfig.Xml
+    if ($null -eq $target) {
+        $target = Get-TargetFramework -Config $RootConfig.Xml
+    }
+    $noTargetNote = ''
+    if ($null -eq $target) {
+        $noTargetNote = (', but no target framework is declared, where one vendor saw ' +
+            'the switch have no effect')
+    }
     $switchValue = Get-PathSwitchValue -Config $AppConfig.Xml
+    $switchPlace = 'web.config'
     if ($null -eq $switchValue) {
         $switchValue = Get-PathSwitchValue -Config $RootConfig.Xml -AppSettingsOnly
+    }
+    if ($null -eq $switchValue -and $null -ne $ServerSwitch) {
+        $switchValue = $ServerSwitch.Value
+        $switchPlace = $ServerSwitch.Place
     }
     if ($switchValue -eq 'false') {
         return [pscustomobject]@{
             State  = 'Off'
-            Reason = 'turned off in web.config'
+            Reason = "turned off in $switchPlace$noTargetNote"
         }
     }
     if ($switchValue -eq 'true') {
-        return [pscustomobject]@{ State = 'On'; Reason = 'web.config forces it on' }
-    }
-    $target = Get-TargetFramework -Config $AppConfig.Xml
-    if ($null -eq $target) {
-        $target = Get-TargetFramework -Config $RootConfig.Xml
+        return [pscustomobject]@{ State = 'On'; Reason = "$switchPlace forces it on" }
     }
     if ($null -eq $target) {
         return [pscustomobject]@{
@@ -758,8 +903,9 @@ if ($historyCount -gt 0) {
         $rollup = [int]($title -match 'Cumulative Update for \.NET Framework')
         if ($kb -ne '' -or $rollup -eq 1) {
             $stamp = $entry.Date.ToString('yyyy-MM-ddTHH:mm:ss')
-            '{0}|{1}|{2}|{3}|{4}' -f [int]$entry.ResultCode, $stamp, $kb, $rollup,
-                [string]$entry.ClientApplicationID
+            '{0}|{1}|{2}|{3}|{4}|{5}' -f [int]$entry.ResultCode, $stamp, $kb, $rollup,
+                ([string]$entry.ClientApplicationID).Replace('|', ' '),
+                $title.Replace('|', ' ')
         }
     }
 }
@@ -784,8 +930,8 @@ if ($historyCount -gt 0) {
         }
         $styles = [System.Globalization.DateTimeStyles]'AssumeUniversal,AdjustToUniversal'
         foreach ($line in ($outputTask.Result -split '\r?\n')) {
-            $fields = $line.Split([char]'|', 5)
-            if ($fields.Count -lt 5) {
+            $fields = $line.Split([char]'|', 6)
+            if ($fields.Count -lt 6) {
                 continue
             }
             $stamp = [datetime]::MinValue
@@ -799,6 +945,7 @@ if ($historyCount -gt 0) {
                     Kb         = $fields[2]
                     IsRollup   = ($fields[3] -eq '1')
                     Client     = $fields[4]
+                    Title      = $fields[5]
                 })
         }
     }
@@ -811,21 +958,19 @@ if ($historyCount -gt 0) {
 
 # Helper: installed updates from the update history and the hotfix list.
 # Returns KB number to an object with the install time.
-# The key NetRollup holds the first .NET cumulative update installed on or after
-# the December 2026 release, found by its title.
+# The key NetRollups lists the .NET cumulative updates installed on or after the
+# December 2026 release, with their titles, which name the .NET versions covered.
 function Get-InstalledUpdates {
-    $updates = @{}
+    $updates = @{ NetRollups = [System.Collections.Generic.List[object]]::new() }
     foreach ($entry in (Get-UpdateHistory)) {
         if ($entry.ResultCode -ne 2 -and $entry.ResultCode -ne 3) {
             continue
         }
-        if ($entry.IsRollup -and $entry.TimeUtc -ge $FixReleaseUtc -and
-            (-not $updates.ContainsKey('NetRollup') -or
-                $entry.TimeUtc -lt $updates['NetRollup'].Time)) {
-            $updates['NetRollup'] = [pscustomobject]@{
-                Time     = $entry.TimeUtc
-                DateOnly = $false
-            }
+        if ($entry.IsRollup -and $entry.TimeUtc -ge $FixReleaseUtc) {
+            $updates['NetRollups'].Add([pscustomobject]@{
+                    Time  = $entry.TimeUtc
+                    Title = $entry.Title
+                })
         }
         if ($entry.Kb -eq '' -or $updates.ContainsKey($entry.Kb)) {
             continue
@@ -1175,7 +1320,8 @@ function Add-TimedGroup {
 # Helper: scan IIS W3C logs and HTTP.sys error logs for NemesIIS attack requests
 # and iis2bleed probing.
 function Search-IisLogs {
-    param([object[]]$Sites, [datetime]$StartUtc, [string]$ErrorLogFolder)
+    param([object[]]$Sites, [datetime]$StartUtc, [string]$ErrorLogFolder,
+        [object]$FixUtc = $null)
 
     $result = [pscustomobject]@{
         High           = @{}
@@ -1184,6 +1330,7 @@ function Search-IisLogs {
         HighTimes      = [System.Collections.Generic.List[object]]::new()
         FilesRead      = 0
         ErrorFilesRead = 0
+        Failed         = [System.Collections.Generic.List[object]]::new()
         NoLogSites     = [System.Collections.Generic.List[string]]::new()
         Unsupported    = [System.Collections.Generic.List[string]]::new()
         StoppedEarly   = $false
@@ -1198,7 +1345,7 @@ function Search-IisLogs {
         $lowRegexes[$patternName] = [regex]::new($LowPatterns[$patternName], $options)
     }
     $prefilterText = ((@($HighPatterns.Values) + @($LowPatterns.Values)) -join '|') +
-        "|/o_|[^ ]{250}|\?|$ShortNamePattern| 206 "
+        "|/o_|[^ ]{250}|\?|$ShortNamePattern| 206 |$AgentPattern"
     $siteNames = @{}
     foreach ($site in $Sites) {
         $siteNames[[string]$site.Id] = $site.Name
@@ -1207,12 +1354,14 @@ function Search-IisLogs {
         High       = $highRegexes
         Low        = $lowRegexes
         OutputFile = [regex]::new($OutputFilePattern)
+        Agent      = [regex]::new($AgentPattern, $options)
         Prefilter  = [regex]::new($prefilterText, $options)
         ShortName  = [regex]::new($ShortNamePattern, $options)
         Clock      = [System.Diagnostics.Stopwatch]::StartNew()
         StartUtc   = $StartUtc
         Result     = $result
         SiteNames  = $siteNames
+        FixUtc     = $FixUtc
     }
     foreach ($site in $Sites) {
         if (-not $site.LogEnabled) {
@@ -1325,6 +1474,9 @@ function Read-RequestLog {
             if ($entry.Method -eq 'GET' -and $Scan.OutputFile.IsMatch($entry.Stem)) {
                 $matched.Add($OutputFileName)
             }
+            if ($null -ne $entry.Agent -and $Scan.Agent.IsMatch($entry.Agent)) {
+                $matched.Add($AgentName)
+            }
             $table = $result.High
             if ($matched.Count -eq 0) {
                 $table = $result.Low
@@ -1356,6 +1508,7 @@ function Read-RequestLog {
                     Entry    = $entry
                     Patterns = $matched.ToArray()
                     LogPath  = $Path
+                    FixUtc   = $Scan.FixUtc
                 }
                 Add-LogHit @hitParams
             }
@@ -1378,7 +1531,19 @@ function Read-RequestLog {
         }
     }
     catch {
-        # A log that cannot be opened is skipped; the rest are still read.
+        # A log that fails is recorded so the report never calls it searched; the
+        # rest are still read. Matches found before the failure are kept.
+        $readError = $_.Exception
+        if ($null -ne $readError.InnerException) {
+            $readError = $readError.InnerException
+        }
+        $reason = ([string]$readError.Message -split '\r?\n')[0].Trim()
+        $result.Failed.Add([pscustomobject]@{
+                Path   = $Path
+                Kind   = $Kind
+                Lines  = $lineCount
+                Reason = $reason
+            })
     }
     finally {
         if ($null -ne $reader) {
@@ -1442,7 +1607,7 @@ function Get-LogEntry {
 # Helper: add one matching request to its site and client group.
 function Add-LogHit {
     param([hashtable]$Table, [string]$Key, [string]$SiteName, [string]$Kind,
-        [object]$Entry, [string[]]$Patterns, [string]$LogPath)
+        [object]$Entry, [string[]]$Patterns, [string]$LogPath, [object]$FixUtc = $null)
 
     if (-not $Table.ContainsKey($Key)) {
         $Table[$Key] = [pscustomobject]@{
@@ -1450,6 +1615,7 @@ function Add-LogHit {
             Kind        = $Kind
             ClientIp    = $Entry.ClientIp
             Count       = 0
+            BeforeFix   = 0
             Statuses    = @{}
             First       = $Entry.TimeUtc
             Last        = $Entry.TimeUtc
@@ -1461,6 +1627,9 @@ function Add-LogHit {
     }
     $group = $Table[$Key]
     $group.Count++
+    if ($null -eq $FixUtc -or $Entry.TimeUtc -lt $FixUtc) {
+        $group.BeforeFix++
+    }
     $group.Statuses[$Entry.Status] = 1 + [int]$group.Statuses[$Entry.Status]
     if ($null -ne $Entry.Agent) {
         $group.AgentLogged++
@@ -1681,13 +1850,14 @@ function Add-ProcessHit {
 
 # Helper: files under some folders whose name matches and that were created or
 # changed since the start. Walks folders by hand so a scan limit can stop it
-# and junctions are skipped.
+# and junctions are skipped. Names matching AlwaysRegex are kept at any date.
 function Find-RecentFiles {
     param([string[]]$Roots, [datetime]$StartTime, [regex]$NameRegex, [int]$Limit,
-        [switch]$CreatedOnly)
+        [switch]$CreatedOnly, [regex]$AlwaysRegex = $null)
 
     $result = [pscustomobject]@{
         Files        = [System.Collections.Generic.List[object]]::new()
+        Named        = [System.Collections.Generic.List[string]]::new()
         Scanned      = 0
         StoppedEarly = $false
     }
@@ -1715,6 +1885,9 @@ function Find-RecentFiles {
                 foreach ($filePath in [System.IO.Directory]::EnumerateFiles($folder)) {
                     $result.Scanned++
                     $fileName = [System.IO.Path]::GetFileName($filePath)
+                    if ($null -ne $AlwaysRegex -and $AlwaysRegex.IsMatch($fileName)) {
+                        $result.Named.Add($filePath)
+                    }
                     if (-not $NameRegex.IsMatch($fileName)) {
                         continue
                     }
@@ -1900,7 +2073,7 @@ function Search-Persistence {
     }
 
     # Task files cover task creation even when event 4698 is not audited.
-    $tasksFolder = Join-Path -Path $env:windir -ChildPath 'System32\Tasks'
+    $tasksFolder = Join-Path -Path $NativeSystem32 -ChildPath 'Tasks'
     $findParams = @{ Roots = @($tasksFolder); StartTime = $StartTime
         NameRegex = [regex]::new('.'); Limit = $FolderScanLimit; CreatedOnly = $true }
     $taskFiles = Find-RecentFiles @findParams
@@ -1911,13 +2084,7 @@ function Search-Persistence {
     }
     foreach ($taskFile in $taskFiles.Files) {
         # Name the task the way event 4698 does: its path under the Tasks folder.
-        $fullName = $taskFile.Info.FullName
-        $marker = '\System32\Tasks\'
-        $markerIndex = $fullName.IndexOf($marker, [StringComparison]::OrdinalIgnoreCase)
-        $taskName = $fullName
-        if ($markerIndex -ge 0) {
-            $taskName = $fullName.Substring($markerIndex + $marker.Length - 1)
-        }
+        $taskName = $taskFile.Info.FullName.Substring($tasksFolder.Length)
         if (-not $result.Tasks.ContainsKey($taskName)) {
             $groupParams = @{ Table = $result.Tasks; Key = $taskName
                 Fields = @{ Name = $taskName; By = '' }; Time = $taskFile.Changed }
@@ -2063,18 +2230,21 @@ function Search-WebFiles {
     $result = [pscustomobject]@{
         Folders      = [ordered]@{}
         FileCount    = 0
+        Shells       = @()
         StoppedEarly = $false
     }
     $extensionText = @($WebFileExtensions | ForEach-Object {
             [regex]::Escape($_) }) -join '|'
     $findParams = @{
-        Roots     = $Roots
-        StartTime = $StartTime
-        NameRegex = [regex]::new("(?:$extensionText)$", 'IgnoreCase')
-        Limit     = $WebFileScanLimit
+        Roots       = $Roots
+        StartTime   = $StartTime
+        NameRegex   = [regex]::new("(?:$extensionText)$", 'IgnoreCase')
+        Limit       = $WebFileScanLimit
+        AlwaysRegex = [regex]::new($WebShellPattern)
     }
     $found = Find-RecentFiles @findParams
     $result.StoppedEarly = $found.StoppedEarly
+    $result.Shells = $found.Named.ToArray()
     foreach ($file in $found.Files) {
         $folder = $file.Info.DirectoryName
         if (-not $result.Folders.Contains($folder)) {
@@ -2097,12 +2267,30 @@ function Search-WebFiles {
     return $result
 }
 
+# Helper: true when a .NET cumulative update title names this .NET branch, so a
+# rollup for 4.8 is not taken as proof for 4.8.1 or 3.5.
+function Test-RollupBranch {
+    param([string]$Title, [string]$Branch)
+
+    $branchPatterns = @{
+        '4.8.1' = '\b4\.8\.1(?![.\d])'
+        '4.8'   = '\b4\.8(?![.\d])'
+        '4.7'   = '\b4\.(?:6\.2|7(?:\.[12])?)(?![.\d])'
+        '3.5'   = '\b3\.5(?![.\d])'
+    }
+    if (-not $branchPatterns.ContainsKey($Branch)) {
+        return $false
+    }
+    return ($Title -match $branchPatterns[$Branch])
+}
+
 # Helper: when an update was installed, and how that is known. In order: the
-# exact time in the update history, a .NET cumulative update in the history,
-# the creation time of System.Web.dll, then the hotfix list, which has a date
-# only. A date-only install counts as the end of that day.
+# exact time in the update history, a .NET cumulative update for this branch in
+# the history, the creation time of System.Web.dll, then the hotfix list, which
+# has a date only. A date-only install counts as the end of that day.
 function Get-InstallEvidence {
-    param([string]$Kb, [hashtable]$Installed, [object]$FileFact = $null)
+    param([string]$Kb, [hashtable]$Installed, [object]$FileFact = $null,
+        [string]$Branch = '')
 
     $entry = $null
     if ($Kb -ne '' -and $Installed.ContainsKey($Kb)) {
@@ -2112,14 +2300,20 @@ function Get-InstallEvidence {
         return [pscustomobject]@{ Time = $entry.Time; Source = 'the update history'
             DateOnly = $false; Date = $null }
     }
-    if ($Installed.ContainsKey('NetRollup')) {
-        return [pscustomobject]@{ Time = $Installed['NetRollup'].Time
+    $rollups = @()
+    if ($Installed.ContainsKey('NetRollups')) {
+        $rollups = @($Installed['NetRollups'] | Where-Object {
+                Test-RollupBranch -Title $_.Title -Branch $Branch } |
+                Sort-Object -Property Time)
+    }
+    if ($rollups.Count -gt 0) {
+        return [pscustomobject]@{ Time = $rollups[0].Time
             Source = 'a .NET cumulative update in the update history'
             DateOnly = $false; Date = $null }
     }
     if ($null -ne $FileFact -and $null -ne $FileFact.CreationTime) {
         return [pscustomobject]@{ Time = $FileFact.CreationTime
-            Source = 'the creation time of System.Web.dll'
+            Source = $FileTimeSource
             DateOnly = $false; Date = $null }
     }
     if ($null -ne $entry -and $null -ne $entry.Time) {
@@ -2138,7 +2332,7 @@ function Get-InstallEvidence {
 # active, waiting for a restart, or, when the install is known by date only and
 # the restart fell on that same date, not confirmed.
 function Get-InstalledFixState {
-    param([object]$Evidence, [datetime]$LastBoot, [datetime[]]$WorkerStarts)
+    param([object]$Evidence, [datetime]$LastBoot)
 
     $state = [pscustomobject]@{ Status = 'Installed'; Rank = 1; Detail = ''
         ActiveTime = $null; ActiveText = ''; DateOnly = $false }
@@ -2146,86 +2340,71 @@ function Get-InstalledFixState {
         $state.ActiveText = 'Could not be determined: the install time is not recorded'
         return $state
     }
-    $activationParams = @{ InstallTime = $Evidence.Time; LastBoot = $LastBoot
-        WorkerStarts = $WorkerStarts }
+    if ($Evidence.DateOnly -and $LastBoot.Date -eq $Evidence.Date) {
+        $dateText = $Evidence.Date.ToString('yyyy-MM-dd', $invariant)
+        $state.Status = ('Installed, restart could not be confirmed (install ' +
+            'time known by date only)')
+        $state.Rank = 2
+        $state.DateOnly = $true
+        $state.Detail = ("Windows records only the install date ($dateText) for " +
+            'this update. The last restart was on that same day, so it may have ' +
+            'come before the install.')
+        $state.ActiveTime = $Evidence.Time.ToUniversalTime()
+        $state.ActiveText = ('Not confirmed. Attack requests are compared with ' +
+            "the end of $dateText.")
+        return $state
+    }
+
+    # A file that is in use is replaced while Windows starts, so a fixed file
+    # created shortly after the last boot was put in place by that restart.
+    $isFileTime = ($Evidence.Source -eq $FileTimeSource)
+    $graceEnd = $LastBoot.AddMinutes($StartupGraceMinutes)
+    if ($isFileTime -and $Evidence.Time -ge $LastBoot -and $Evidence.Time -le $graceEnd) {
+        $bootUtc = $LastBoot.ToUniversalTime()
+        $state.ActiveTime = $bootUtc
+        $state.ActiveText = ("Since the restart at $(Format-DeviceTime -Time $bootUtc)" +
+            ', which put the fixed file in place')
+        return $state
+    }
+    $activationParams = @{ InstallTime = $Evidence.Time; LastBoot = $LastBoot }
     $activation = Get-FixActivation @activationParams
     if ($null -ne $activation.Time) {
         $state.ActiveTime = $activation.Time
         $state.ActiveText = $activation.Text
         return $state
     }
-    $staleCount = $activation.StaleWorkers
-    if ($Evidence.DateOnly) {
-        # Only workers from before the install date surely run the old code.
-        $staleCount = @($WorkerStarts | Where-Object { $_.Date -lt $Evidence.Date }).Count
-        $sameDay = ($LastBoot.Date -eq $Evidence.Date -or
-            @($WorkerStarts | Where-Object { $_.Date -eq $Evidence.Date }).Count -gt 0)
-        if ($staleCount -eq 0 -and $sameDay) {
-            $dateText = $Evidence.Date.ToString('yyyy-MM-dd', $invariant)
-            $state.Status = ('Installed, restart could not be confirmed (install ' +
-                'time known by date only)')
-            $state.Rank = 2
-            $state.DateOnly = $true
-            $state.Detail = ("Windows records only the install date ($dateText) for " +
-                'this update. The last restart or IIS worker start was on that same ' +
-                'day, so it may have come before the install.')
-            $state.ActiveTime = $Evidence.Time.ToUniversalTime()
-            $state.ActiveText = ('Not confirmed. Attack requests are compared with ' +
-                "the end of $dateText.")
-            return $state
-        }
-    }
-    if ($staleCount -gt 0) {
-        $singular = 'IIS worker process'
-        $staleText = Get-CountText $staleCount $singular "${singular}es"
-        $state.Status = 'Installed, restart needed'
-        $state.Rank = 2
-        $state.Detail = ("$staleText started before the update was installed and " +
-            'still run the old code.')
-        return $state
-    }
-    $state.ActiveText = $activation.Text
+    $state.Status = 'Installed, restart needed'
+    $state.Rank = 2
+    $state.Detail = ('The device has not restarted since the update was installed. ' +
+        'Microsoft requires a full restart. Restarting IIS or recycling application ' +
+        'pools is not enough.')
     return $state
 }
 
-# Helper: when an installed fix took effect. That is the first restart after the
-# install, or the latest IIS worker start when every running worker started
-# after it. StaleWorkers counts workers that still run the old code.
+# Helper: when an installed fix took effect, which is the first restart after the
+# install. Microsoft says restarting IIS or recycling pools does not apply it.
 function Get-FixActivation {
-    param([datetime]$InstallTime, [datetime]$LastBoot, [datetime[]]$WorkerStarts)
+    param([datetime]$InstallTime, [datetime]$LastBoot)
 
-    $result = [pscustomobject]@{ Time = $null; Text = ''; StaleWorkers = 0 }
+    $result = [pscustomobject]@{ Time = $null; Text = '' }
     $installUtc = $InstallTime.ToUniversalTime()
     $bootUtc = $LastBoot.ToUniversalTime()
-    if ($bootUtc -gt $installUtc) {
-        $installIso = $installUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
-        $bootQuery = ("*[System[Provider[@Name='Microsoft-Windows-Kernel-General'] " +
-            "and (EventID=12) and TimeCreated[@SystemTime>='$installIso']]]")
-        $bootRead = Read-EventRecords -LogName 'System' -XPath $bootQuery -Limit 1
-        if ($bootRead.Records.Count -gt 0 -and $null -ne $bootRead.Records[0].Time) {
-            $firstBoot = $bootRead.Records[0].Time.ToUniversalTime()
-            if ($firstBoot -lt $bootUtc) {
-                $bootUtc = $firstBoot
-            }
+    if ($bootUtc -le $installUtc) {
+        $result.Text = 'Not yet: the device has not restarted since the install'
+        return $result
+    }
+    $installIso = $installUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+    $bootQuery = ("*[System[Provider[@Name='Microsoft-Windows-Kernel-General'] " +
+        "and (EventID=12) and TimeCreated[@SystemTime>='$installIso']]]")
+    $bootRead = Read-EventRecords -LogName 'System' -XPath $bootQuery -Limit 1
+    if ($bootRead.Records.Count -gt 0 -and $null -ne $bootRead.Records[0].Time) {
+        $firstBoot = $bootRead.Records[0].Time.ToUniversalTime()
+        if ($firstBoot -lt $bootUtc) {
+            $bootUtc = $firstBoot
         }
-        $result.Time = $bootUtc
-        $result.Text = "Since the restart at $(Format-DeviceTime -Time $bootUtc)"
-        return $result
     }
-    $workerUtc = @($WorkerStarts | ForEach-Object { $_.ToUniversalTime() } |
-            Sort-Object)
-    $result.StaleWorkers = @($workerUtc | Where-Object { $_ -lt $installUtc }).Count
-    if ($result.StaleWorkers -gt 0) {
-        return $result
-    }
-    if ($workerUtc.Count -gt 0) {
-        $result.Time = $workerUtc[-1]
-        $result.Text = ('Since the IIS worker processes restarted, the last at ' +
-            (Format-DeviceTime -Time $result.Time))
-        return $result
-    }
-    $result.Text = ('Could not be determined: no restart since the install and no IIS ' +
-        'worker process is running')
+    $result.Time = $bootUtc
+    $result.Text = "Since the restart at $(Format-DeviceTime -Time $bootUtc)"
     return $result
 }
 
@@ -2243,7 +2422,7 @@ function Add-HitGroup {
     $firstText = Format-DeviceTime -Time $Group.First
     $lastText = Format-DeviceTime -Time $Group.Last
     Add-Field -Label '  First:' -Value "$firstText    Last: $lastText"
-    $patternText = ($Group.Patterns -join ', ') + ' in the address'
+    $patternText = ($Group.Patterns -join ', ') + ' in the request'
     Add-Field -Label '  Pattern:' -Value $patternText
     $agentText = 'Not logged'
     if ($Group.AgentLogged -gt 0 -and $Group.EmptyAgents -eq 0) {
@@ -2365,6 +2544,232 @@ function Add-LogReachNote {
     }
 }
 
+# Helper: Microsoft Defender detections of the attack, and Defender exclusions
+# that would hide it. Microsoft advises removing exclusions on Temporary ASP.NET
+# Files while NemesIIS is being exploited.
+function Search-Defender {
+    $result = [pscustomobject]@{
+        Installed         = $false
+        Mode              = ''
+        HistoryChecked    = $false
+        Detections        = @{}
+        ExclusionsChecked = $false
+        Exclusions        = [System.Collections.Generic.List[string]]::new()
+    }
+    try {
+        $status = Get-MpComputerStatus -ErrorAction Stop
+        $result.Installed = $true
+        $result.Mode = [string]$status.AMRunningMode
+    }
+    catch {
+        # Defender is not installed, or another antivirus product replaced it.
+        return $result
+    }
+    $threatNames = @{}
+    try {
+        foreach ($threat in @(Get-MpThreat -ErrorAction Stop)) {
+            $threatNames[[string]$threat.ThreatID] = [string]$threat.ThreatName
+        }
+        foreach ($detection in @(Get-MpThreatDetection -ErrorAction Stop)) {
+            $threatName = [string]$threatNames[[string]$detection.ThreatID]
+            if ($threatName -notmatch $DefenderThreatPattern -or
+                $null -eq $detection.InitialDetectionTime) {
+                continue
+            }
+            $groupParams = @{ Table = $result.Detections; Key = $threatName
+                Fields = @{ Name = $threatName
+                    Items = [System.Collections.Generic.List[string]]::new() }
+                Time = $detection.InitialDetectionTime }
+            Add-TimedGroup @groupParams
+            $items = $result.Detections[$threatName].Fields.Items
+            foreach ($resource in @($detection.Resources)) {
+                $resourceText = ([string]$resource) -replace '^[a-z]+:_', ''
+                if ($resourceText -ne '' -and -not $items.Contains($resourceText)) {
+                    $items.Add($resourceText)
+                }
+            }
+        }
+        $result.HistoryChecked = $true
+    }
+    catch {
+        # Without the detection history the other checks still decide the result.
+        $result.HistoryChecked = $false
+    }
+    try {
+        $preferences = Get-MpPreference -ErrorAction Stop
+        $allExclusions = @($preferences.ExclusionPath) + @($preferences.ExclusionProcess)
+        foreach ($exclusion in $allExclusions) {
+            $exclusionText = [string]$exclusion
+            if ($exclusionText -match $ExclusionRiskPattern -and
+                -not $result.Exclusions.Contains($exclusionText)) {
+                $result.Exclusions.Add($exclusionText)
+            }
+        }
+        $result.ExclusionsChecked = $true
+    }
+    catch {
+        # Exclusions that cannot be read are reported as not checked.
+        $result.ExclusionsChecked = $false
+    }
+    return $result
+}
+
+# Helper: crashes logged with the bugcheck codes reported for iis2bleed attempts.
+function Search-BugChecks {
+    param([datetime]$StartTime)
+
+    $startIso = $StartTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+    $xpath = ("*[System[Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] " +
+        "and (EventID=1001) and TimeCreated[@SystemTime>='$startIso']]]")
+    $readParams = @{
+        LogName       = 'System'
+        XPath         = $xpath
+        WithMessage   = $true
+        MessageRegex  = [regex]::new($BugCheckPattern, 'IgnoreCase')
+        Limit         = $EventListLimit
+        Clock         = [System.Diagnostics.Stopwatch]::StartNew()
+        BudgetSeconds = $EventScanBudgetSeconds
+        Newest        = $true
+    }
+    return (Read-EventRecords @readParams)
+}
+
+# Helper: names and places that NemesIIS attackers are reported to leave behind,
+# checked whatever their date. Items Microsoft published fail the audit; names
+# from other incident reports, which another tool could share, warn.
+function Search-KnownArtifacts {
+    param([string[]]$WebShells)
+
+    $items = [System.Collections.Generic.List[object]]::new()
+    try {
+        $accountPath = "WinNT://$env:COMPUTERNAME/$KnownAccount,user"
+        if ([System.DirectoryServices.DirectoryEntry]::Exists($accountPath)) {
+            $items.Add([pscustomobject]@{ Kind = 'Account'; Strong = $true
+                    Path = "$KnownAccount (local or domain account)" })
+        }
+    }
+    catch {
+        # An account database that cannot be read leaves only the other checks.
+        $items.Clear()
+    }
+
+    # Scheduled task files, named the way event 4698 names tasks.
+    $tasksRoot = Join-Path -Path $NativeSystem32 -ChildPath 'Tasks'
+    $taskParams = @{ Roots = @($tasksRoot); StartTime = [datetime]::MinValue
+        NameRegex = [regex]::new('.'); Limit = $FolderScanLimit }
+    foreach ($taskFile in (Find-RecentFiles @taskParams).Files) {
+        $taskName = $taskFile.Info.FullName.Substring($tasksRoot.Length)
+        if ($taskFile.Info.Name -match $StrongTaskPattern) {
+            $items.Add([pscustomobject]@{ Kind = 'Scheduled task'; Strong = $true
+                    Path = $taskName })
+        }
+        elseif ($taskFile.Info.Name -match $WeakTaskPattern -or
+            $taskName -match $WeakTaskPathPattern) {
+            $items.Add([pscustomobject]@{ Kind = 'Scheduled task'; Strong = $false
+                    Path = $taskName })
+        }
+    }
+
+    # Folders and files the attack tooling creates.
+    $weakFolder = Join-Path -Path $env:ProgramData -ChildPath 'netsvc'
+    if (Test-Path -LiteralPath $weakFolder -PathType Container) {
+        $items.Add([pscustomobject]@{ Kind = 'Folder'; Strong = $false
+                Path = $weakFolder })
+    }
+    $tempFolder = Join-Path -Path $env:windir -ChildPath 'Temp'
+    $searches = @(
+        @($env:ProgramData, 'DeviceHealth_*', 'Folder', '^DeviceHealth_[0-9a-f]{10}$'),
+        @($tempFolder, 'svchost.exe', 'File', '^svchost\.exe$'),
+        @($tempFolder, 'KB*.tmp', 'File', '^KB\d+\.tmp$')
+    )
+    foreach ($search in $searches) {
+        try {
+            if ($search[2] -eq 'Folder') {
+                $paths = [System.IO.Directory]::GetDirectories($search[0], $search[1])
+            }
+            else {
+                $paths = [System.IO.Directory]::GetFiles($search[0], $search[1])
+            }
+            foreach ($path in $paths) {
+                if ([System.IO.Path]::GetFileName($path) -match $search[3]) {
+                    $items.Add([pscustomobject]@{ Kind = $search[2]; Strong = $false
+                            Path = $path })
+                }
+            }
+        }
+        catch {
+            # A folder that cannot be listed is skipped; the other checks still run.
+            continue
+        }
+    }
+    foreach ($shellPath in $WebShells) {
+        $items.Add([pscustomobject]@{ Kind = 'Web shell name'; Strong = $true
+                Path = $shellPath })
+    }
+    return $items
+}
+
+# Helper: true when a config file uses Forms sign-in or URL authorization rules,
+# which CVE-2026-105519 needs to bypass. Only explicit rules count.
+function Test-AuthorizationRules {
+    param([xml]$Config)
+
+    if ($null -eq $Config) {
+        return $false
+    }
+    $formsQuery = "//*[local-name()='authentication' and @mode='Forms']"
+    if ($null -ne $Config.SelectSingleNode($formsQuery)) {
+        return $true
+    }
+    $denyQuery = ("//*[local-name()='authorization']/*[local-name()='deny' or " +
+        "(local-name()='add' and @accessType='Deny')]")
+    if ($null -ne $Config.SelectSingleNode($denyQuery)) {
+        return $true
+    }
+    $allowQuery = ("//*[local-name()='authorization']/*[local-name()='allow' or " +
+        "local-name()='add']")
+    foreach ($node in $Config.SelectNodes($allowQuery)) {
+        $users = $node.GetAttribute('users')
+        if ($node.GetAttribute('roles') -ne '' -or ($users -ne '' -and $users -ne '*')) {
+            return $true
+        }
+    }
+    return $false
+}
+
+# Helper: status of a Windows update checked by build: Patched, RestartPending or
+# Missing. AlsoKbs are other updates that contain the same fix.
+function Get-BuildFixStatus {
+    param([object]$Fix, [int]$Ubr, [hashtable]$Installed, [string[]]$AlsoKbs = @())
+
+    $hotpatchActive = ($Fix.HotpatchKb -ne '' -and
+        $Installed.ContainsKey($Fix.HotpatchKb) -and $Ubr -ge $Fix.HotpatchUbr)
+    if ($Ubr -ge $Fix.Ubr -or $hotpatchActive) {
+        return 'Patched'
+    }
+    foreach ($kb in @(@($Fix.Kb, $Fix.HotpatchKb) + $AlsoKbs)) {
+        if ($kb -ne '' -and $Installed.ContainsKey($kb)) {
+            return 'RestartPending'
+        }
+    }
+    return 'Missing'
+}
+
+# Helper: true when a config file turns on urlLinePragmas for compilation.
+function Test-UrlLinePragmas {
+    param([xml]$Config)
+
+    if ($null -eq $Config) {
+        return $false
+    }
+    foreach ($node in $Config.SelectNodes("//*[local-name()='compilation']")) {
+        if ($node.GetAttribute('urlLinePragmas') -eq 'true') {
+            return $true
+        }
+    }
+    return $false
+}
+
 # Read settings: parameters first, then RMM environment variables, then defaults.
 $script:InvalidInputs = [System.Collections.Generic.List[string]]::new()
 $lookbackDays = $LookbackDays
@@ -2444,6 +2849,7 @@ try {
     }
     $lastBoot = [datetime]$os.LastBootUpTime
 
+
     # Section: endpoint information.
     Add-Section 'Endpoint Information'
     Add-Field -Label 'Device Name:' -Value $deviceName -Width 16
@@ -2459,10 +2865,7 @@ try {
     Write-Status -Text '[1/6] Reading the IIS configuration'
     # Find IIS and read its configuration. A 32-bit host must use Sysnative.
     $iisInstalled = ($null -ne (Get-Service -Name 'W3SVC' -ErrorAction SilentlyContinue))
-    $inetsrvPath = Join-Path -Path $env:windir -ChildPath 'System32\inetsrv'
-    if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
-        $inetsrvPath = Join-Path -Path $env:windir -ChildPath 'Sysnative\inetsrv'
-    }
+    $inetsrvPath = Join-Path -Path $NativeSystem32 -ChildPath 'inetsrv'
     $appHostPath = Join-Path -Path $inetsrvPath -ChildPath 'config\applicationHost.config'
     $appHost = Read-XmlFile -Path $appHostPath
     $aspNet4Enabled = $false
@@ -2499,13 +2902,53 @@ try {
             $poolDefaults.HasAttribute('managedRuntimeVersion')) {
             $defaultRuntime = $poolDefaults.GetAttribute('managedRuntimeVersion')
         }
+        $default32Bit = ($null -ne $poolDefaults -and
+            $poolDefaults.GetAttribute('enable32BitAppOnWin64') -eq 'true')
         $poolRuntimes = @{}
+        $pool32Bit = @{}
         foreach ($pool in $config.SelectNodes('//applicationPools/add')) {
             $runtime = $defaultRuntime
             if ($pool.HasAttribute('managedRuntimeVersion')) {
                 $runtime = $pool.GetAttribute('managedRuntimeVersion')
             }
             $poolRuntimes[$pool.GetAttribute('name')] = $runtime
+            $is32Bit = $default32Bit
+            if ($pool.HasAttribute('enable32BitAppOnWin64')) {
+                $is32Bit = ($pool.GetAttribute('enable32BitAppOnWin64') -eq 'true')
+            }
+            $pool32Bit[$pool.GetAttribute('name')] = $is32Bit
+        }
+
+        # The legacy path switch can also be set for every site: machine.config,
+        # the root web.config or the registry. A setting in the site wins.
+        $serverSwitches = @{}
+        foreach ($bitness in @('64', '32')) {
+            $frameworkFolder = 'Framework64'
+            $appContextKey = 'SOFTWARE\Microsoft\.NETFramework\AppContext'
+            if ($bitness -eq '32') {
+                $frameworkFolder = 'Framework'
+                $appContextKey = 'SOFTWARE\WOW6432Node\Microsoft\.NETFramework\AppContext'
+            }
+            $configFolder = "Microsoft.NET\$frameworkFolder\v4.0.30319\Config"
+            $serverSwitch = $null
+            foreach ($configName in @('web.config', 'machine.config')) {
+                $configChild = Join-Path -Path $configFolder -ChildPath $configName
+                $configPath = Join-Path -Path $env:windir -ChildPath $configChild
+                $serverValue = Get-PathSwitchValue -Config (Read-XmlFile $configPath).Xml
+                if ($null -eq $serverSwitch -and $null -ne $serverValue) {
+                    $serverSwitch = [pscustomobject]@{ Value = $serverValue
+                        Place = "the server-wide $configName" }
+                }
+            }
+            $registryValue = [string](Get-RegistryValue -Path $appContextKey -Name (
+                    'Switch.System.IO.UseLegacyPathHandling'))
+            if ($null -eq $serverSwitch -and $registryValue -match '^(?i:true|false)$') {
+                $serverSwitch = [pscustomobject]@{
+                    Value = $registryValue.ToLowerInvariant()
+                    Place = 'the registry for every .NET app'
+                }
+            }
+            $serverSwitches[$bitness] = $serverSwitch
         }
         $siteLogNode = $config.SelectSingleNode('//sites/siteDefaults/logFile')
         $defaultLogDirectory = '%SystemDrive%\inetpub\logs\LogFiles'
@@ -2594,6 +3037,10 @@ try {
                 if ($appNode.HasAttribute('applicationPool')) {
                     $poolName = $appNode.GetAttribute('applicationPool')
                 }
+                $poolBits = '64'
+                if ($pool32Bit.ContainsKey($poolName) -and $pool32Bit[$poolName]) {
+                    $poolBits = '32'
+                }
                 $runtime = $defaultRuntime
                 if ($poolRuntimes.ContainsKey($poolName)) {
                     $runtime = $poolRuntimes[$poolName]
@@ -2604,6 +3051,10 @@ try {
                 if ($appPath -eq '/') {
                     $site.RootFolder = $physicalPath
                     $site.RootConfig = $appConfig
+                }
+                $rootConfigXml = $null
+                if ($null -ne $site.RootConfig) {
+                    $rootConfigXml = $site.RootConfig.Xml
                 }
                 $isClassic = (($runtime -eq 'v4.0' -and $aspNet4Enabled) -or
                     ($runtime -eq 'v2.0' -and $aspNet2Enabled))
@@ -2618,6 +3069,10 @@ try {
                     IsClassic    = $isClassic
                     Legacy       = $null
                     HardKey      = (Test-HardCodedMachineKey -Config $appConfig.Xml)
+                    LinePragmas  = (Test-UrlLinePragmas -Config $appConfig.Xml)
+                    Bits         = $poolBits
+                    UsesAuth     = ((Test-AuthorizationRules -Config $appConfig.Xml) -or
+                        (Test-AuthorizationRules -Config $rootConfigXml))
                     Secrets      = (Get-ConnectionStringState @secretsParams)
                 }
                 $site.Apps.Add($app)
@@ -2632,9 +3087,10 @@ try {
                 $rootConfig = $emptyConfig
             }
             $legacyParams = @{
-                Runtime    = $app.Runtime
-                AppConfig  = $app.Config
-                RootConfig = $rootConfig
+                Runtime      = $app.Runtime
+                AppConfig    = $app.Config
+                RootConfig   = $rootConfig
+                ServerSwitch = $serverSwitches[$app.Bits]
             }
             $app.Legacy = Get-LegacyPathState @legacyParams
         }
@@ -2713,9 +3169,12 @@ try {
     $netBlocks = [System.Collections.Generic.List[object]]::new()
     $bleedStatus = 'NotChecked'
     $bleedFix = $null
+    $iisStatus = 'NotChecked'
+    $iisFix = $null
     $installed = @{}
     $rebootPending = $false
     $fixActiveUtc = $null
+    $fixKnown = $false
     $http2Enabled = $false
     $http3Enabled = $false
     if ($iisInstalled) {
@@ -2725,9 +3184,6 @@ try {
         $wuKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update'
         $rebootPending = ((Test-RegistryKey -Path "$cbsKey\RebootPending") -or
             (Test-RegistryKey -Path "$wuKey\RebootRequired"))
-        $workers = @(Get-Process -Name 'w3wp' -ErrorAction SilentlyContinue)
-        $workerStarts = [datetime[]]@($workers | ForEach-Object { $_.StartTime } |
-                Where-Object { $null -ne $_ })
         $gacRoot = Join-Path -Path $env:windir -ChildPath 'Microsoft.NET\assembly'
         $gac2Root = Join-Path -Path $env:windir -ChildPath 'assembly'
         $branches = [System.Collections.Generic.List[object]]::new()
@@ -2797,19 +3253,20 @@ try {
                 $block.File = $fileFacts[0]
                 $fixedParams = @{ FileVersion = $block.File.Version; Build = $build }
                 $block.Fixed = Get-NetFixedVersion @fixedParams
-                $evidence = Get-InstallEvidence -Kb $kb -Installed $installed
+                $evidenceParams = @{ Kb = $kb; Installed = $installed
+                    Branch = $branch.Branch }
+                $evidence = Get-InstallEvidence @evidenceParams
                 if ($block.File.Version -ge $block.Fixed) {
                     $newestFile = $fileFacts | Sort-Object -Property CreationTime |
                         Select-Object -Last 1
                     $evidenceParams = @{ Kb = $kb; Installed = $installed
-                        FileFact = $newestFile }
+                        FileFact = $newestFile; Branch = $branch.Branch }
                     $evidence = Get-InstallEvidence @evidenceParams
                     if ($null -ne $evidence) {
                         $block.InstallTime = $evidence.Time
                         $block.InstallSource = $evidence.Source
                     }
-                    $stateParams = @{ Evidence = $evidence; LastBoot = $lastBoot
-                        WorkerStarts = $workerStarts }
+                    $stateParams = @{ Evidence = $evidence; LastBoot = $lastBoot }
                     $fixState = Get-InstalledFixState @stateParams
                     foreach ($stateName in @('Status', 'Rank', 'Detail', 'ActiveTime',
                             'ActiveText', 'DateOnly')) {
@@ -2881,20 +3338,18 @@ try {
                 $fixKey = '26100-Server'
             }
         }
+        $iisStatus = 'NotListed'
+        $alsoKbs = @()
+        if ($IisFixes.ContainsKey($fixKey)) {
+            $iisFix = $IisFixes[$fixKey]
+            $iisStatus = Get-BuildFixStatus -Fix $iisFix -Ubr $ubr -Installed $installed
+            $alsoKbs = @($iisFix.Kb, $iisFix.HotpatchKb)
+        }
         if ($WindowsFixes.ContainsKey($fixKey)) {
             $bleedFix = $WindowsFixes[$fixKey]
-            $hotpatchActive = ($bleedFix.HotpatchKb -ne '' -and
-                $installed.ContainsKey($bleedFix.HotpatchKb) -and
-                $ubr -ge $bleedFix.HotpatchUbr)
-            if ($ubr -ge $bleedFix.Ubr -or $hotpatchActive) {
-                $bleedStatus = 'Patched'
-            }
-            elseif ($installed.ContainsKey($bleedFix.Kb)) {
-                $bleedStatus = 'RestartPending'
-            }
-            else {
-                $bleedStatus = 'Missing'
-            }
+            $bleedParams = @{ Fix = $bleedFix; Ubr = $ubr; Installed = $installed
+                AlsoKbs = $alsoKbs }
+            $bleedStatus = Get-BuildFixStatus @bleedParams
         }
         else {
             $bleedStatus = 'NotListed'
@@ -2910,9 +3365,9 @@ try {
     Add-Section 'Web Server and ASP.NET'
     Add-Text -Text ('NemesIIS is attacked through IIS when classic ASP.NET is turned ' +
         'on. The default website alone is enough, no custom app is needed. ' +
-        'ASP.NET Core and .NET 5 or later are not affected. Vendors believe the ' +
-        'attack relies on legacy path handling, but this is not confirmed, so each ' +
-        'site shows whether it is on.')
+        'ASP.NET Core and .NET 5 or later are not affected. Microsoft lists turning ' +
+        'off legacy path handling as an interim step, but vendors report it blocks ' +
+        'only part of the attack, so each site shows whether it is on.')
     Add-Blank
     if (-not $iisInstalled) {
         Add-Field -Label 'IIS:' -Value 'Not installed'
@@ -3076,6 +3531,15 @@ try {
                 $modulesText = 'runAllManagedModulesForAllRequests is true'
             }
             Add-Field -Label '  Managed Modules:' -Value $modulesText
+            $pragmaApps = @($siteApps | Where-Object { $_.LinePragmas })
+            if ($pragmaApps.Count -gt 0) {
+                $pragmaText = 'On in web.config (Microsoft advises turning it off)'
+                if ($siteApps.Count -gt 1) {
+                    $pragmaPaths = @($pragmaApps | ForEach-Object { $_.Path }) -join ', '
+                    $pragmaText = "On in web.config of $pragmaPaths"
+                }
+                Add-Field -Label '  URL Line Pragmas:' -Value $pragmaText
+            }
         }
         if ($otherSites.Count -gt 0) {
             Add-Blank
@@ -3101,11 +3565,16 @@ try {
     # Section: security updates.
     if ($iisInstalled) {
         Add-Section 'Security Updates'
-        Add-Text -Text ('Microsoft fixed both flaws on 2026-12-08. The .NET Framework ' +
-            'update fixes NemesIIS and the Windows cumulative update fixes iis2bleed ' +
-            'in HTTP.sys. Each is checked by the file version or Windows build on ' +
-            'disk, not only the update history. A fix only takes effect after a ' +
-            'restart, so the audit also works out when it took effect.')
+        Add-Text -Text ('Microsoft fixed NemesIIS and iis2bleed on 2026-12-08: the ' +
+            '.NET Framework update fixes NemesIIS and the Windows cumulative update ' +
+            'fixes iis2bleed in HTTP.sys. An out-of-band Windows update on ' +
+            "2026-12-10 fixes $IisCve in IIS and also contains the 2026-12-08 fixes. " +
+            'Each is checked by ' +
+            'the file version or Windows build on disk, not only the update history. ' +
+            'Microsoft says each fix needs a full restart; restarting IIS is not ' +
+            'enough, so the audit also works out when the restart happened. Update ' +
+            "numbers and fixed builds were checked against Microsoft data on " +
+            "$FixDataVerified. Any later cumulative update also contains these fixes.")
         $kbGroups = $netBlocks | Group-Object -Property {
             if ($_.Kb -ne '') {
                 $_.Kb
@@ -3207,6 +3676,35 @@ try {
         if ($bleedStatus -eq 'Missing' -and $rebootPending) {
             Add-Field -Label '  Note:' -Value $PendingNote
         }
+        Add-Blank
+        Add-Text -Text "Windows out-of-band update ($IisCve, IIS)"
+        $iisStatusText = @{
+            Patched        = 'Installed'
+            RestartPending = 'Installed, restart pending'
+            Missing        = 'Missing'
+            NotListed      = 'Microsoft lists no fix for this Windows version'
+        }
+        Add-Field -Label '  Status:' -Value $iisStatusText[$iisStatus]
+        if ($null -ne $iisFix) {
+            $iisUpdateText = Get-UpdateText -Kb $iisFix.Kb -Installed $installed
+            Add-Field -Label '  Update:' -Value $iisUpdateText
+            Add-Field -Label '  Windows Build:' -Value ("$build.$ubr (fixed in " +
+                "$build.$($iisFix.Ubr) or later)")
+        }
+        $authApps = @($applications | Where-Object { $_.UsesAuth })
+        $authText = 'No (no Forms sign-in or URL authorization rules found)'
+        if ($authApps.Count -gt 0) {
+            $authText = ('Yes, ' + (@($authApps | ForEach-Object { Get-AppName $_ }) -join
+                ', '))
+        }
+        Add-Field -Label '  Apps at Risk:' -Value $authText
+        Add-Detail -Text ("$IisCve lets an attacker get past Forms sign-in or URL " +
+            'authorization rules in IIS and run code. Only applications that use them ' +
+            'are at risk.')
+        if ($iisStatus -eq 'NotListed') {
+            Add-Field -Label '  Note:' -Value ("Microsoft lists no $IisCve fix for " +
+                "$($os.Caption), so this device cannot be shown to be protected.")
+        }
     }
 
     # Look for signs of exploitation and persistence.
@@ -3233,7 +3731,13 @@ try {
     $tempRoots = [System.Collections.Generic.List[string]]::new()
     $repeatGroups = @()
     $outsideModules = @()
-    $fixKnown = $false
+    $startLists = @()
+    $defender = $null
+    $bugChecks = $null
+    $artifacts = @()
+    $strongArtifacts = @()
+    $weakArtifacts = @()
+    $defenderHits = @()
     $persistCount = 0
     $processHits = 0
     $tempFolder = Join-Path -Path $env:windir -ChildPath 'Temp'
@@ -3244,9 +3748,20 @@ try {
     }
     $errorLogFolder = Join-Path -Path ([Environment]::ExpandEnvironmentVariables(
             [string]$errorLogRoot)) -ChildPath 'HTTPERR'
+    $errorLogShown = $errorLogFolder
+    $system32Prefix = Join-Path -Path $env:windir -ChildPath 'System32'
+    if ($errorLogFolder.StartsWith("$system32Prefix\",
+            [StringComparison]::OrdinalIgnoreCase)) {
+        $errorLogFolder = $NativeSystem32 + $errorLogFolder.Substring(
+            $system32Prefix.Length)
+    }
     if ($iisInstalled) {
+        $scanFixUtc = $null
+        if ($fixKnown) {
+            $scanFixUtc = $fixActiveUtc
+        }
         $logParams = @{ Sites = $sites.ToArray(); StartUtc = $startTime.ToUniversalTime()
-            ErrorLogFolder = $errorLogFolder }
+            ErrorLogFolder = $errorLogFolder; FixUtc = $scanFixUtc }
         Write-Status -Text '[3/6] Searching the IIS and HTTP.sys logs'
         $logResult = Search-IisLogs @logParams
         foreach ($group in @($logResult.High.Values)) {
@@ -3261,8 +3776,12 @@ try {
                     $timing = 'Could not be determined'
                     $fails = $true
                 }
-                elseif ($group.First -lt $fixActiveUtc) {
-                    $timing = ('No, requests came before the fix took effect at ' +
+                elseif ($group.BeforeFix -gt 0) {
+                    $beforeText = 'every request'
+                    if ($group.BeforeFix -lt $group.Count) {
+                        $beforeText = "$($group.BeforeFix) of $($group.Count) requests"
+                    }
+                    $timing = ("No, $beforeText came before the fix took effect at " +
                         (Format-DeviceTime -Time $fixActiveUtc))
                     $fails = $true
                 }
@@ -3313,8 +3832,13 @@ try {
             NameRegex   = [regex]::new('^App_Web_.+\.dll$', 'IgnoreCase')
             Limit       = $FolderScanLimit
             CreatedOnly = $true
+            AlwaysRegex = [regex]::new('^preStartInitList\.web$', 'IgnoreCase')
         }
         $compiledResult = Find-RecentFiles @compiledParams
+        $startLists = @($compiledResult.Named | ForEach-Object {
+                [System.IO.FileInfo]::new($_) } | Where-Object {
+                $_.LastWriteTime -ge $startTime -or $_.CreationTime -ge $startTime } |
+                Sort-Object -Property LastWriteTime)
         if ($logResult.HighTimes.Count -gt 0) {
             # IIS logs a request when it finishes, so the page is often compiled
             # before the log time. A file matches a request logged from
@@ -3426,7 +3950,7 @@ try {
             $fileResult = Search-WebFiles -Roots $webRoots.ToArray() -StartTime $startTime
         }
 
-        Write-Status -Text '[6/6] Checking for persistence'
+        Write-Status -Text '[6/6] Checking persistence, Defender and known artifacts'
         $persistence = Search-Persistence -StartTime $startTime -AppHostXml $appHost.Xml
         foreach ($table in @($persistence.Accounts, $persistence.Admins,
                 $persistence.Services, $persistence.Tasks)) {
@@ -3434,13 +3958,26 @@ try {
         }
         $persistCount += $persistence.Modules.Count
         $outsideModules = @($persistence.Modules | Where-Object { $_.Outside })
+        $persistCount += $startLists.Count
+
+        $webShells = @()
+        if ($null -ne $fileResult) {
+            $webShells = $fileResult.Shells
+        }
+        $artifacts = @(Search-KnownArtifacts -WebShells $webShells)
+        $strongArtifacts = @($artifacts | Where-Object { $_.Strong })
+        $weakArtifacts = @($artifacts | Where-Object { -not $_.Strong })
+        $defender = Search-Defender
+        $defenderHits = @($defender.Detections.Values | Sort-Object -Property First)
+        $bugChecks = Search-BugChecks -StartTime $startTime
     }
 
     # An attack signal decides whether persistence, Temp and web file findings
     # warn. Without one they are listed for information only.
     $attackSignal = ($highW3c.Count -gt 0 -or $compiledHits.Count -gt 0 -or
         $processHits -gt 0 -or $markerGroups.Count -gt 0 -or $bleedGroups.Count -gt 0 -or
-        $repeatGroups.Count -gt 0)
+        $repeatGroups.Count -gt 0 -or $defenderHits.Count -gt 0 -or
+        $strongArtifacts.Count -gt 0)
     $infoText = 'for information'
     if ($attackSignal) {
         $infoText = 'to review'
@@ -3454,15 +3991,17 @@ try {
             'worked, because many sites answer 200 to any address. Low confidence ' +
             'matches are often normal traffic.')
         Add-Blank
-        $fileCountText = Get-CountText $logResult.FilesRead 'log file' 'log files'
+        $w3cFailed = @($logResult.Failed | Where-Object { $_.Kind -eq 'W3C' })
+        $readCount = $logResult.FilesRead - $w3cFailed.Count
+        $fileCountText = Get-CountText $readCount 'log file' 'log files'
         $siteCountText = Get-CountText $sites.Count 'site' 'sites'
         $highCount = ($highW3c | Measure-Object -Property Count -Sum).Sum
         if ($highW3c.Count -eq 0) {
             Add-Text -Text 'IIS logs, high confidence: no requests match'
             Add-Detail -Text ("Searched $fileCountText of $siteCountText for a quote " +
                 'followed by ,1), the ASP.NET admin page path, a WinSxS path to ' +
-                'default.aspx, VB.NET code, requests for o_ output files and ' +
-                'cookieless path tricks in the requested address.')
+                'default.aspx, VB.NET code, requests for o_ output files, ' +
+                'cookieless path tricks and the Autohunt worm User-Agent.')
         }
         else {
             $hitText = Get-CountText $highCount 'request matches' 'requests match'
@@ -3493,7 +4032,7 @@ try {
                 }
             }
         }
-        $hasCoverageNote = ($logResult.StoppedEarly -or
+        $hasCoverageNote = ($logResult.StoppedEarly -or $logResult.Failed.Count -gt 0 -or
             $logResult.NoLogSites.Count -gt 0 -or $logResult.Unsupported.Count -gt 0)
         if ($hasCoverageNote) {
             Add-Blank
@@ -3501,6 +4040,22 @@ try {
         if ($logResult.StoppedEarly) {
             Add-Detail -Text ("The log search stopped after $LogScanBudgetSeconds " +
                 'seconds, so older or larger logs were not fully read.')
+        }
+        if ($logResult.Failed.Count -gt 0) {
+            $failedText = Get-CountText $logResult.Failed.Count 'log file' 'log files'
+            $pronoun = 'them'
+            if ($logResult.Failed.Count -eq 1) {
+                $pronoun = 'it'
+            }
+            Add-Detail -Text ("$failedText could not be read to the end, so attack " +
+                "requests in $pronoun may be missed. Matches found before the error " +
+                'are included above:')
+            foreach ($failedFile in $logResult.Failed) {
+                Add-Field -Label '  Log File:' -Value $failedFile.Path
+                $lineText = Get-CountText $failedFile.Lines 'line' 'lines'
+                Add-Field -Label '  Error:' -Value ("$($failedFile.Reason) (after " +
+                    "$lineText)")
+            }
         }
         if ($logResult.NoLogSites.Count -gt 0) {
             Add-Detail -Text ('No logs in the period (or logging off) for: ' +
@@ -3514,13 +4069,13 @@ try {
         $errorCount = ($errorGroups | Measure-Object -Property Count -Sum).Sum
         if ($logResult.ErrorFilesRead -eq 0) {
             Add-Text -Text 'HTTP.sys error logs: none in the period'
-            Add-Detail -Text "Looked in $errorLogFolder."
+            Add-Detail -Text "Looked in $errorLogShown."
         }
         elseif ($errorGroups.Count -eq 0) {
             Add-Text -Text 'HTTP.sys error logs: no requests match'
             $errorFileCount = $logResult.ErrorFilesRead
             $errorFileText = Get-CountText $errorFileCount 'error log' 'error logs'
-            Add-Detail -Text ("Searched $errorFileText in $errorLogFolder for the " +
+            Add-Detail -Text ("Searched $errorFileText in $errorLogShown for the " +
                 'same high and low confidence patterns.')
         }
         else {
@@ -3570,6 +4125,32 @@ try {
                 'a shared proxy or NAT address can match by coincidence.')
         }
         Add-Blank
+        $crashCount = $bugChecks.Records.Count
+        if (-not $bugChecks.Found) {
+            Add-Text -Text 'Crashes with iis2bleed crash codes: not checked'
+            Add-Detail -Text 'The System log could not be read.'
+        }
+        elseif ($crashCount -eq 0) {
+            Add-Text -Text 'Crashes with iis2bleed crash codes: none found'
+            Add-Detail -Text ('Searched the System log for restarts after a crash with ' +
+                'bugcheck 0x3B or 0x12E, which failed iis2bleed attempts can cause.')
+        }
+        else {
+            $crashTimes = @($bugChecks.Records | ForEach-Object { $_.Time } | Sort-Object)
+            Add-Text -Text ('Crashes with iis2bleed crash codes: ' +
+                (Get-CountText $crashCount 'crash' 'crashes') + ' (review)')
+            $firstText = Format-DeviceTime -Time $crashTimes[0]
+            $lastText = Format-DeviceTime -Time $crashTimes[-1]
+            Add-Field -Label '  First:' -Value "$firstText    Last: $lastText"
+            Add-Detail -Text ('Bugcheck 0x3B or 0x12E can follow a failed iis2bleed ' +
+                'attempt, but faulty drivers cause it too. Compare the times with the ' +
+                'iis2bleed probing above and the IIS logs.')
+        }
+        if ($bugChecks.StoppedEarly) {
+            $stopParams = @{ Label = 'crash'; Reached = $bugChecks.Reached }
+            Add-Detail -Text (Get-StopText @stopParams)
+        }
+        Add-Blank
         if ($logResult.HighTimes.Count -eq 0) {
             Add-Text -Text ('ASP.NET code compiled around an attack request: not ' +
                 'checked (no high confidence attack requests in the IIS logs)')
@@ -3608,7 +4189,10 @@ try {
             Add-Text -Text 'Pages compiled again and again: none found'
             Add-Detail -Text ('Counted the App_Web files created in the period for ' +
                 'each page in the Temporary ASP.NET Files folders. ' +
-                "$RepeatCompileLimit or more versions of one page would be listed.")
+                "$RepeatCompileLimit or more versions of one page would be listed. " +
+                'ASP.NET deletes these files when a site recompiles, its web.config ' +
+                'or bin folder changes, or .NET is updated, so finding none does ' +
+                'not rule out an attack.')
         }
         else {
             $pageText = Get-CountText $repeatGroups.Count 'page' 'pages'
@@ -3656,13 +4240,13 @@ try {
             if ($noParentField) {
                 Add-Detail -Text ('Event 4688 on this Windows version does not record ' +
                     'the parent process (added in Windows 10 and Server 2016) and ' +
-                    'Sysmon is not installed. Use your EDR to review w3wp.exe ' +
+                    'Sysmon is not installed. Use your EDR tool to review w3wp.exe ' +
                     'child processes.')
             }
             else {
                 Add-Detail -Text ('Process creation auditing (event 4688) is off and ' +
                     'Sysmon is not installed, so Windows kept no record. Use ' +
-                    'your EDR to review w3wp.exe child processes.')
+                    'your EDR tool to review w3wp.exe child processes.')
             }
         }
         else {
@@ -3748,6 +4332,71 @@ try {
             $unreadableCount = $viewStateResult.Unreadable
             Add-Detail -Text ((Get-CountText $unreadableCount 'event' 'events') +
                 ' in the Application log could not be read and were skipped.')
+        }
+        Add-Blank
+        if (-not $defender.Installed) {
+            Add-Text -Text 'Microsoft Defender: not in use on this device'
+            Add-Detail -Text ('Check your own antivirus or EDR tool for NemesIIS and ' +
+                'iis2bleed detections.')
+        }
+        else {
+            if (-not $defender.HistoryChecked) {
+                Add-Text -Text "Microsoft Defender detections: could not be read"
+            }
+            elseif ($defenderHits.Count -eq 0) {
+                Add-Text -Text "Microsoft Defender detections: none found"
+                Add-Detail -Text ('Searched the Defender detection history for the ' +
+                    'IISNemes, IISMemLeak and IISLeak detections Microsoft ' +
+                    "published for NemesIIS and $IisCve.")
+            }
+            else {
+                $detectionCount = $defenderHits.Count
+                $detectionText = Get-CountText $detectionCount 'detection' 'detections'
+                Add-Text -Text ("Microsoft Defender detections: " +
+                    "$detectionText of the attack, a strong sign it reached this device")
+                foreach ($group in $defenderHits) {
+                    $timesText = Get-CountText $group.Count 'time' 'times'
+                    $detectionName = "$($group.Fields.Name) ($timesText)"
+                    Add-Field -Label '  Detection:' -Value $detectionName
+                    $firstText = Format-DeviceTime -Time $group.First
+                    $lastText = Format-DeviceTime -Time $group.Last
+                    Add-Field -Label '  First:' -Value "$firstText    Last: $lastText"
+                    $label = '  Items:'
+                    foreach ($itemText in $group.Fields.Items) {
+                        Add-Field -Label $label -Value $itemText
+                        $label = ''
+                    }
+                    if ($group -ne $defenderHits[-1]) {
+                        Add-Blank
+                    }
+                }
+            }
+            if ($defender.Mode -ne '' -and $defender.Mode -ne 'Normal') {
+                $modeName = $defender.Mode
+                Add-Detail -Text ("Defender reports its mode as $modeName, so it may " +
+                    'not block the attack. Its detection history was still read.')
+            }
+            if (-not $defender.ExclusionsChecked) {
+                Add-Text -Text 'Microsoft Defender exclusions: could not be read'
+            }
+            elseif ($defender.Exclusions.Count -eq 0) {
+                Add-Text -Text 'Microsoft Defender exclusions: none cover IIS or ASP.NET'
+                Add-Detail -Text ('Checked the excluded folders and processes for ' +
+                    'Temporary ASP.NET Files, inetpub, inetsrv, Windows Temp and ' +
+                    'w3wp.exe.')
+            }
+            else {
+                $exclusionCount = $defender.Exclusions.Count
+                $exclusionText = Get-CountText $exclusionCount 'exclusion' 'exclusions'
+                Add-Text -Text "Microsoft Defender exclusions: $exclusionText to review"
+                foreach ($exclusion in $defender.Exclusions) {
+                    Add-Field -Label '  Excluded:' -Value $exclusion
+                }
+                Add-Detail -Text ('Defender does not scan these, so it cannot see the ' +
+                    'attack code ASP.NET compiles there. Microsoft advises removing ' +
+                    'exclusions on Temporary ASP.NET Files, even where Exchange ' +
+                    'guidance added them.')
+            }
         }
         Add-Blank
         $tempFolderText = $tempRoots -join ', '
@@ -3874,6 +4523,50 @@ try {
                 }
             }
         }
+        Add-Blank
+        if ($startLists.Count -eq 0) {
+            Add-Text -Text 'ASP.NET start-up lists changed: none found'
+            Add-Detail -Text ('Searched the Temporary ASP.NET Files folders for ' +
+                'preStartInitList.web files created or changed in the period.')
+        }
+        else {
+            $listText = Get-CountText $startLists.Count 'list' 'lists'
+            Add-Text -Text "ASP.NET start-up lists changed: $listText $infoText"
+            foreach ($startList in $startLists) {
+                Add-Field -Label '  File:' -Value $startList.FullName
+                Add-Field -Label '  Changed:' -Value (Format-DeviceTime -Time (
+                        $startList.LastWriteTime))
+            }
+            Add-Detail -Text ('ASP.NET rewrites these when a site compiles. Attackers ' +
+                'add their own DLL to one so it loads every time the site starts.')
+        }
+        Add-Blank
+        if ($artifacts.Count -eq 0) {
+            Add-Text -Text 'Known attack artifacts: none found'
+            Add-Detail -Text ('Checked, whatever their date, for the account ' +
+                "$KnownAccount, " +
+                'scheduled tasks named WinDefUpd, WinDefUpdBoot, UpdateIntegrity, ' +
+                'MicrosoftEdgeUpdateTask and four letters or digits, or DeviceHealth\D ' +
+                'and ten letters or digits, the folders ProgramData\netsvc and ' +
+                'ProgramData\DeviceHealth_, svchost.exe and KB*.tmp in Windows\Temp, ' +
+                'and web shells named sh.aspx or _vti_ and six letters or digits .aspx ' +
+                'in the site folders.')
+        }
+        else {
+            $artifactText = Get-CountText $artifacts.Count 'item' 'items'
+            Add-Text -Text "Known attack artifacts: $artifactText found"
+            foreach ($artifact in $artifacts) {
+                $strengthText = 'named like attack tools in incident reports, review'
+                if ($artifact.Strong) {
+                    $strengthText = 'published by Microsoft for NemesIIS attacks'
+                }
+                Add-Field -Label "  $($artifact.Kind):" -Value $artifact.Path
+                Add-Field -Label '' -Value "($strengthText)"
+            }
+            Add-Detail -Text ('These names come from Microsoft and security vendor ' +
+                'NemesIIS reports. Items Microsoft published are a strong sign of ' +
+                'compromise; the others need a check against your own tools.')
+        }
         $hasReachNote = ($persistence.StoppedEarly -or $persistence.Unreadable -gt 0 -or
             ($null -ne $persistence.SecurityOldest -and
                 $persistence.SecurityOldest -gt $startTime) -or
@@ -3960,6 +4653,35 @@ try {
         $failures.Add('Process logs show command lines that only the exploit uses.')
         $statusParts.Add('exploit command lines')
     }
+    if ($defenderHits.Count -gt 0) {
+        $failures.Add(("Microsoft Defender detected NemesIIS or $IisCve attack code " +
+                '(' + (@($defenderHits | ForEach-Object { $_.Fields.Name }) -join ', ') +
+                ').'))
+        $statusParts.Add('Defender detected attack')
+    }
+    if ($strongArtifacts.Count -gt 0) {
+        $strongText = Get-CountText $strongArtifacts.Count 'item was' 'items were'
+        $failures.Add(("$strongText found that Microsoft published for NemesIIS " +
+                'attacks, a strong sign of compromise.'))
+        $statusParts.Add('attack artifacts found')
+    }
+    if ($weakArtifacts.Count -gt 0) {
+        $weakText = Get-CountText $weakArtifacts.Count 'item was' 'items were'
+        $warnings.Add(("$weakText found named like NemesIIS attack tools and need " +
+                'a review.'))
+        $statusParts.Add('attack-like names found')
+    }
+    if ($null -ne $defender -and $defender.Exclusions.Count -gt 0 -and $isExposed) {
+        $warnings.Add(('Microsoft Defender exclusions cover IIS or ASP.NET folders ' +
+                'that the attack uses.'))
+        $statusParts.Add('Defender exclusions on IIS')
+    }
+    if ($null -ne $bugChecks -and $bugChecks.Records.Count -gt 0) {
+        $warnings.Add(('The System log shows ' +
+                (Get-CountText $bugChecks.Records.Count 'crash' 'crashes') +
+                ' with the bugcheck codes failed iis2bleed attempts cause.'))
+        $statusParts.Add('crash codes 0x3B/0x12E')
+    }
     if ($repeatGroups.Count -gt 0) {
         $topGroup = @($repeatGroups | Sort-Object -Property Count -Descending)[0]
         $warnings.Add(("ASP.NET compiled $($topGroup.Fields.Page) " +
@@ -3967,10 +4689,25 @@ try {
                 'strong sign of the attack.'))
         $statusParts.Add('repeated page compiles')
     }
+    if ($iisInstalled -and $logResult.Failed.Count -gt 0) {
+        $failedText = Get-CountText $logResult.Failed.Count 'log file' 'log files'
+        $pronoun = 'them'
+        if ($logResult.Failed.Count -eq 1) {
+            $pronoun = 'it'
+        }
+        $warnings.Add(("$failedText could not be read to the end, so attack " +
+                "requests in $pronoun may be missed."))
+        $statusParts.Add('logs unreadable')
+    }
+    if ($iisInstalled -and $logResult.StoppedEarly) {
+        $warnings.Add(("The IIS log search stopped after $LogScanBudgetSeconds " +
+                'seconds, so older logs were not fully searched.'))
+        $statusParts.Add('log search incomplete')
+    }
     $failGroups = @($highW3c | Where-Object { $_.Fails })
     $passGroups = @($highW3c | Where-Object { -not $_.Fails })
     if ($failGroups.Count -gt 0) {
-        $failCount = ($failGroups | Measure-Object -Property Count -Sum).Sum
+        $failCount = ($failGroups | Measure-Object -Property BeforeFix -Sum).Sum
         $noun = 'high confidence attack request'
         $requestText = Get-CountText $failCount $noun "${noun}s"
         if (-not $fixKnown) {
@@ -3987,8 +4724,11 @@ try {
         $failures.Add("The IIS logs show $requestText $reasonText.")
         $statusParts.Add("$failCount attack hits before fix")
     }
-    if ($passGroups.Count -gt 0) {
-        $passCount = ($passGroups | Measure-Object -Property Count -Sum).Sum
+    $passCount = [int]($passGroups | Measure-Object -Property Count -Sum).Sum
+    foreach ($group in $failGroups) {
+        $passCount += $group.Count - $group.BeforeFix
+    }
+    if ($passCount -gt 0) {
         $noun = 'high confidence attack request'
         $requestText = Get-CountText $passCount $noun "${noun}s"
         $warnings.Add(("The IIS logs show $requestText after the fix took effect or " +
@@ -4014,14 +4754,28 @@ try {
         $warnings.Add("The IIS logs show $clientText probing for iis2bleed.")
         $statusParts.Add('iis2bleed probing')
     }
+    # iis2bleed reads web.config over HTTP/2 or HTTP/3. With a hard-coded machine
+    # key in it, that leads to code execution, and it is exploited, so it fails.
+    $bleedOpen = ($bleedStatus -eq 'Missing' -or $bleedStatus -eq 'RestartPending')
+    $bleedCritical = ($bleedOpen -and ($http2Enabled -or $http3Enabled) -and $hasHardKey)
+    if ($bleedCritical) {
+        $failures.Add(("The iis2bleed fix ($BleedCve) is not active, HTTP/2 or HTTP/3 " +
+                'is on and a hard-coded machine key exists. Attackers use this to read ' +
+                'web.config and run code.'))
+        $statusParts.Add('iis2bleed open with hard-coded key')
+    }
     switch ($bleedStatus) {
         'Missing' {
-            $warnings.Add("The iis2bleed fix ($BleedCve) is missing.")
+            if (-not $bleedCritical) {
+                $warnings.Add("The iis2bleed fix ($BleedCve) is missing.")
+            }
             $statusParts.Add("iis2bleed $($bleedFix.Kb) missing")
         }
         'RestartPending' {
-            $warnings.Add(("The iis2bleed fix ($BleedCve) is installed but needs a " +
-                    'restart.'))
+            if (-not $bleedCritical) {
+                $warnings.Add(("The iis2bleed fix ($BleedCve) is installed but needs " +
+                        'a restart.'))
+            }
             $statusParts.Add('iis2bleed fix needs restart')
         }
         'NotListed' {
@@ -4034,6 +4788,26 @@ try {
                 $statusParts.Add('HTTP/2 on with hard-coded key')
             }
         }
+    }
+    $authApps = @($applications | Where-Object { $_.UsesAuth })
+    $iisOpen = ($iisStatus -eq 'Missing' -or $iisStatus -eq 'RestartPending')
+    if ($iisOpen -and $authApps.Count -gt 0) {
+        $failures.Add(("$deviceName is vulnerable to $IisCve in IIS: the fix is not " +
+                'active and ' + (Get-CountText $authApps.Count 'application uses' (
+                    'applications use')) + ' Forms sign-in or URL authorization.'))
+        $statusParts.Add("$IisCve vulnerable")
+    }
+    elseif ($iisStatus -eq 'Missing') {
+        $warnings.Add("The IIS fix for $IisCve ($($iisFix.Kb)) is missing.")
+        $statusParts.Add("$($iisFix.Kb) missing")
+    }
+    elseif ($iisStatus -eq 'RestartPending') {
+        $warnings.Add("The IIS fix for $IisCve is installed but needs a restart.")
+        $statusParts.Add("$IisCve fix needs restart")
+    }
+    elseif ($iisStatus -eq 'NotListed') {
+        $warnings.Add("Microsoft lists no fix for $IisCve on $($os.Caption).")
+        $statusParts.Add("$IisCve no fix listed")
     }
     if ($iisInstalled -and $null -eq $appHost.Xml) {
         $warnings.Add(('The IIS configuration could not be read, so sites were not ' +
@@ -4080,7 +4854,8 @@ try {
     # Build the guidance for the What To Do section.
     $unpatchedAt = ($isExposed -and -not $netPatched)
     $compromised = ($processHits -gt 0 -or $compiledHits.Count -gt 0 -or
-        $markerGroups.Count -gt 0)
+        $markerGroups.Count -gt 0 -or $defenderHits.Count -gt 0 -or
+        $strongArtifacts.Count -gt 0)
     $osHasFix = ($build -ge 14393 -and
         @($NetUpdateKbs.Keys | Where-Object { $_ -like "$build|*" }).Count -gt 0)
     if ($isExposed -and $netStatus -eq 'NoFix' -and $osHasFix) {
@@ -4093,23 +4868,42 @@ try {
                 "$deviceName from internet exposure now and move its ASP.NET sites to " +
                 'a supported Windows version.'))
     }
+    # The out-of-band Windows update of 12-10 contains the 12-08 fixes, so it is the
+    # one Windows update to name when it exists for this build.
+    $windowsKb = ''
+    if ($null -ne $iisFix) {
+        $windowsKb = $iisFix.Kb
+    }
+    elseif ($null -ne $bleedFix) {
+        $windowsKb = $bleedFix.Kb
+    }
+    $windowsFlaws = [System.Collections.Generic.List[string]]::new()
+    if ($bleedStatus -eq 'Missing') {
+        $windowsFlaws.Add('iis2bleed')
+    }
+    if ($iisStatus -eq 'Missing') {
+        $windowsFlaws.Add($IisCve)
+    }
+    $windowsPending = ($bleedStatus -eq 'RestartPending' -or
+        $iisStatus -eq 'RestartPending')
     if ($isExposed -and $netStatus -eq 'Missing') {
         $kbList = $missingNetKbs -join ' and '
-        $actionText = "Install $kbList and restart $deviceName."
-        if ($bleedStatus -eq 'Missing') {
-            $actionText = ("Install $kbList (.NET) and $($bleedFix.Kb) (Windows), then " +
-                "restart $deviceName.")
+        $actionText = ("Install $kbList, or a later .NET cumulative update, and " +
+            "restart $deviceName.")
+        if ($windowsFlaws.Count -gt 0 -and $windowsKb -ne '') {
+            $actionText = ("Install $kbList (.NET) and $windowsKb (Windows), or later " +
+                "cumulative updates, then restart $deviceName.")
         }
-        elseif ($bleedStatus -eq 'RestartPending') {
-            $actionText = "$actionText That restart also activates $($bleedFix.Kb)."
+        elseif ($windowsPending) {
+            $actionText = "$actionText That restart also activates the Windows update."
         }
         $actions.Add("$actionText Patching is the only full fix for NemesIIS.")
     }
-    elseif ($bleedStatus -eq 'Missing') {
-        $actions.Add(("Install $($bleedFix.Kb) (Windows cumulative update) and restart " +
-                "$deviceName to fix iis2bleed."))
+    elseif ($windowsFlaws.Count -gt 0 -and $windowsKb -ne '') {
+        $actions.Add(("Install $windowsKb (Windows), or a later cumulative update, " +
+                "and restart $deviceName to fix " + ($windowsFlaws -join ' and ') + '.'))
     }
-    elseif ($netStatus -eq 'RestartNeeded' -or $bleedStatus -eq 'RestartPending') {
+    elseif ($netStatus -eq 'RestartNeeded' -or $windowsPending) {
         $actions.Add(("Restart $deviceName to finish the installed updates, then run " +
                 'this audit again.'))
     }
@@ -4132,7 +4926,7 @@ try {
         $firstCompile = @($repeatGroups | Sort-Object -Property First)[0].First
         $actions.Add(('ASP.NET compiled the same page again and again, a strong ' +
                 'sign of the attack. Hunt w3wp.exe child processes and new files in ' +
-                "your EDR from $(Format-DeviceTime -Time $firstCompile), and " +
+                "your EDR tool from $(Format-DeviceTime -Time $firstCompile), and " +
                 'check the IIS logs for that time.'))
     }
     $unconfirmed = @($netBlocks | Where-Object { $_.InUse -gt 0 -and $_.Rank -eq 3 -and
@@ -4147,11 +4941,19 @@ try {
                 $_.Runtime -eq 'v4.0' -and $_.Legacy.State -ne 'Off' })
         if ($legacyApps.Count -gt 0) {
             $appNames = @($legacyApps | ForEach-Object { Get-AppName $_ }) -join ', '
-            $actions.Add(('Until patched, turning off legacy path handling in the ' +
-                    "web.config of $appNames may reduce the risk. Vendors believe the " +
-                    'attack depends on it, but this is not confirmed, so also block ' +
+            $actions.Add(('Until patched, turn off legacy path handling for ' +
+                    "$appNames, which Microsoft lists as an interim step: declare a " +
+                    'target framework of 4.6.2 or later, or set ' +
+                    'Switch.System.IO.UseLegacyPathHandling to false in web.config. ' +
+                    'Vendors report it blocks only the path trick, so also block ' +
                     'internet access to the sites. Test first, as it changes how file ' +
                     'paths are read.'))
+        }
+        $pragmaApps = @($classicApps | Where-Object { $_.LinePragmas })
+        if ($pragmaApps.Count -gt 0) {
+            $appNames = @($pragmaApps | ForEach-Object { Get-AppName $_ }) -join ', '
+            $actions.Add(('Until patched, remove urlLinePragmas="true" from the ' +
+                    "web.config of $appNames, as Microsoft advises."))
         }
         $oldApps = @($classicApps | Where-Object { $_.Runtime -eq 'v2.0' })
         if ($oldApps.Count -gt 0) {
@@ -4160,8 +4962,7 @@ try {
                     "applications $appNames. Patch them or take them offline."))
         }
     }
-    $bleedOpen = ($bleedStatus -eq 'Missing' -or $bleedStatus -eq 'RestartPending')
-    if ($bleedOpen -and $http2Enabled) {
+    if ($bleedOpen -and ($http2Enabled -or $http3Enabled)) {
         $actions.Add(('Until the Windows update is active, iis2bleed can be blocked by ' +
                 'turning off HTTP/2 and HTTP/3 in HTTP.sys. That needs a restart and ' +
                 'breaks gRPC.'))
@@ -4175,6 +4976,17 @@ try {
         }
         $actions.Add($notListedText)
     }
+    if ($iisOpen -and $authApps.Count -gt 0) {
+        $authNames = @($authApps | ForEach-Object { Get-AppName $_ }) -join ', '
+        $actions.Add(('Until the Windows update is active, limit who can reach ' +
+                "$authNames with IP address rules or a web application firewall, as " +
+                "Microsoft advises for $IisCve."))
+    }
+    if ($iisStatus -eq 'NotListed') {
+        $actions.Add(("Microsoft lists no $IisCve fix for $($os.Caption). Limit who " +
+                'can reach sites that use Forms sign-in or URL authorization, and plan ' +
+                'a move to a Windows version with a fix.'))
+    }
     if ($compromised) {
         $startCandidates = [System.Collections.Generic.List[datetime]]::new()
         foreach ($group in @($processGroups) + @($markerGroups)) {
@@ -4186,9 +4998,18 @@ try {
         foreach ($compiledFile in $compiledHits) {
             $startCandidates.Add($compiledFile.Info.CreationTimeUtc)
         }
+        foreach ($group in $defenderHits) {
+            $startCandidates.Add($group.First.ToUniversalTime())
+        }
+
+        # Items found by name carry no time, so the hunt then starts when the
+        # December 2026 fixes were released and exploitation began.
+        if ($startCandidates.Count -eq 0) {
+            $startCandidates.Add($FixReleaseUtc)
+        }
         $huntStart = @($startCandidates | Sort-Object)[0]
         $actions.Add(("Treat $deviceName as compromised. Isolate it and hunt w3wp.exe " +
-                'child processes and new files in your EDR from ' +
+                'child processes and new files in your EDR tool from ' +
                 "$(Format-DeviceTime -Time $huntStart)."))
         $plainNames = @($applications | Where-Object { $_.Secrets -eq 'Plain' } |
                 ForEach-Object { Get-AppName $_ })
@@ -4199,7 +5020,12 @@ try {
             $rotateText = ("$rotateText, and the connection string passwords in the " +
                 "web.config of $($plainNames -join ', ')")
         }
-        $actions.Add("$rotateText. Attackers read these once they run code.")
+        $rotateText = "$rotateText. Attackers read these once they run code."
+        if ($productNames.Exchange -ne '') {
+            $rotateText = ("$rotateText On Exchange, use Microsoft's " +
+                'Reset-ExchangeAspNetKeys.ps1 from the CSS-Exchange project.')
+        }
+        $actions.Add($rotateText)
     }
     $allHighGroups = @($highW3c) + @($errorGroups | Where-Object {
             $_.Patterns | Where-Object { $HighPatterns.Contains($_) -or
@@ -4209,7 +5035,7 @@ try {
         $sourceIps = @($allHighGroups | ForEach-Object { $_.ClientIp } |
                 Sort-Object -Unique) -join ', '
         $actions.Add(("Review the attack requests from $sourceIps and block them at " +
-                'the firewall. Hunt w3wp.exe child processes in your EDR from ' +
+                'the firewall. Hunt w3wp.exe child processes in your EDR tool from ' +
                 "$(Format-DeviceTime -Time $firstHit), because a 200 reply alone does " +
                 'not show whether it worked.'))
     }
@@ -4229,7 +5055,7 @@ try {
     }
     $keyApps = @($classicApps | Where-Object { $_.HardKey })
     $keyRisk = ($unpatchedAt -or $highW3c.Count -gt 0 -or $bleedGroups.Count -gt 0 -or
-        $bleedStatus -eq 'Missing' -or $viewStateGroups.Count -gt 0 -or
+        $bleedOpen -or $viewStateGroups.Count -gt 0 -or
         ($bleedStatus -eq 'NotListed' -and ($http2Enabled -or $http3Enabled)))
     if (-not $compromised -and $keyRisk -and
         ($keyApps.Count -gt 0 -or $serverKeyFiles.Count -gt 0)) {
@@ -4241,8 +5067,24 @@ try {
             $keyNames.Add('the server-wide config')
         }
         $actions.Add(('After patching, replace the hard-coded machine key in ' +
-                ($keyNames -join ', ') + ', because attackers steal these. Sign-ins ' +
-                'reset, and web farms need the same new key on every node.'))
+                ($keyNames -join ', ') + ', because attackers steal these. Microsoft ' +
+                'published a Generate-MachineKey script for this. Sign-ins reset, and ' +
+                'web farms need the same new key on every node.'))
+    }
+    if ($null -ne $defender -and $defender.Exclusions.Count -gt 0 -and $isExposed) {
+        $actions.Add(('Remove the Microsoft Defender exclusions listed above, as ' +
+                'Microsoft advises, so Defender can scan the code ASP.NET compiles. ' +
+                'This applies to Exchange servers too.'))
+    }
+    if ($artifacts.Count -gt 0) {
+        $actions.Add(('Check the items listed under Known attack artifacts. Remove ' +
+                'any you cannot account for, and if one was published by Microsoft, ' +
+                'treat the device as compromised.'))
+    }
+    if ($null -ne $bugChecks -and $bugChecks.Records.Count -gt 0) {
+        $actions.Add(('Compare the crash times listed above with the IIS logs. If ' +
+                'they line up with iis2bleed probing, treat any machine key or ' +
+                'password in web.config as exposed.'))
     }
     if ($reviewGroups.Count -gt 0) {
         $actions.Add(('Check whether the sites use Visual Basic pages. If none do, ' +
@@ -4286,6 +5128,9 @@ try {
 
     # Section: what to do.
     Add-Section 'What To Do'
+    Add-Text -Text ('Steps to take based on what this audit found. Each step names the ' +
+        'device, update, site or file it applies to.')
+    Add-Blank
     for ($i = 0; $i -lt $actions.Count; $i++) {
         $number = "$($i + 1). "
         Add-Text -Text ($number + $actions[$i]) -Indent $number.Length
@@ -4352,29 +5197,39 @@ try {
         if ($null -ne $fixActiveUtc) {
             $fixActiveText = $fixActiveUtc.ToString('o')
         }
+        $defenderNames = @($defenderHits | Where-Object { $_ } |
+                ForEach-Object { $_.Fields.Name })
+        $failedLogs = @($logResult.Failed | Where-Object { $_ } |
+                ForEach-Object { $_.Path })
         $resultName = @{ OK = 'OK'; WARN = 'WARNING'; FAIL = 'FAILED' }[$statusLevel]
         $reportData = [pscustomobject]@{
-            ComputerName       = $deviceName
-            CheckedAt          = $reportTime.ToString('o')
-            Cves               = @($NemesCve, $BleedCve)
-            Result             = $resultName
-            Failures           = @($failures)
-            Warnings           = @($warnings)
-            Actions            = @($actions)
-            IisInstalled       = $iisInstalled
-            ClassicAspNetSites = @($classicSiteNames | Where-Object { $_ })
-            NemesIISFix        = $netStatus
-            NemesIISFixActive  = $fixActiveText
-            Iis2bleedFix       = $bleedStatus
-            AttackSignal       = [bool]$attackSignal
+            ComputerName          = $deviceName
+            CheckedAt             = $reportTime.ToString('o')
+            Cves                  = @($NemesCve, $BleedCve, $IisCve)
+            FixDataVerified       = $FixDataVerified
+            Result                = $resultName
+            Failures              = @($failures)
+            Warnings              = @($warnings)
+            Actions               = @($actions)
+            IisInstalled          = $iisInstalled
+            ClassicAspNetSites    = @($classicSiteNames | Where-Object { $_ })
+            NemesIISFix           = $netStatus
+            NemesIISFixActive     = $fixActiveText
+            Iis2bleedFix          = $bleedStatus
+            IisRceFix             = $iisStatus
+            AttackSignal          = [bool]$attackSignal
             HighConfidenceClients = @($highW3c | Where-Object { $_ }).Count
             LowConfidenceClients  = @($lowW3c | Where-Object { $_ }).Count
             HttpErrorClients      = @($errorGroups | Where-Object { $_ }).Count
-            CompiledAttackCode = @($compiledHits | Where-Object { $_ }).Count
-            RepeatedCompiles   = @($repeatGroups | Where-Object { $_ }).Count
-            CommandToolStarts  = [int]$processHits
-            LookbackDays       = $lookbackDays
-            Status             = $statusValue
+            CompiledAttackCode    = @($compiledHits | Where-Object { $_ }).Count
+            RepeatedCompiles      = @($repeatGroups | Where-Object { $_ }).Count
+            CommandToolStarts     = [int]$processHits
+            DefenderDetections    = $defenderNames
+            StrongArtifacts       = @($strongArtifacts | Where-Object { $_ }).Count
+            WeakArtifacts         = @($weakArtifacts | Where-Object { $_ }).Count
+            UnreadableLogFiles    = $failedLogs
+            LookbackDays          = $lookbackDays
+            Status                = $statusValue
         }
         if ($ReportPath -ne '') {
             try {

@@ -9,7 +9,7 @@ changes to the file.
 | Category | Script | What it does |
 |---|---|---|
 | Security | [Audit-Java4ShellExposure](Security/Audit-Java4ShellExposure/) | Finds Java runtimes exposed to Java4Shell (CVE-2026-114938) and looks for exploitation signs. Read-only. |
-| Security | [Audit-NemesIISExposure](Security/Audit-NemesIISExposure/) | Finds IIS sites exposed to NemesIIS (CVE-2026-142748) and iis2bleed (CVE-2026-145705), checks the fixes and looks for exploitation and persistence signs. Read-only. |
+| Security | [Audit-NemesIISExposure](Security/Audit-NemesIISExposure/) | Finds IIS sites exposed to NemesIIS (CVE-2026-142748), iis2bleed (CVE-2026-145705) and IIS CVE-2026-105519, checks the fixes and looks for exploitation and persistence signs. Read-only. |
 
 More categories are coming as scripts are added, such as Windows auditing, installing
 and removing apps, and Intune auditing.
