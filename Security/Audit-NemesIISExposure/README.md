@@ -237,6 +237,24 @@ warn.
   NemesIIS fix for those versions. It relaunches itself as 64-bit when started
   from 32-bit PowerShell, and blocks overlapping runs.
 
+## Check the patches only
+
+`Check-NemesIISPatches.ps1` is a short, read-only check for the two December
+2026 updates: the .NET Framework update for NemesIIS and the Windows update of
+12-10-2026 for CVE-2026-105519 and iis2bleed. It picks the right KBs for the
+Windows build and .NET version, then checks the build revision, the installed
+hotfixes, the Windows Update history and the updates still being offered.
+
+```powershell
+.\Check-NemesIISPatches.ps1
+```
+
+Run it as administrator or SYSTEM. It works on servers and workstations, with or
+without IIS. Exit code 0 means the updates are in place, 1 means one or more
+are missing, not found, or that Microsoft lists no fix for the build. Searching
+Windows Update can take a few minutes. A NOT FOUND update may have been
+replaced by a newer one, so check the update history before patching.
+
 ## Collect evidence after an attack
 
 When the audit fails with signs of compromise, run **`Export-NemesIISEvidence.ps1`**
