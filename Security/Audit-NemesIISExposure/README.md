@@ -237,6 +237,88 @@ warn.
   NemesIIS fix for those versions. It relaunches itself as 64-bit when started
   from 32-bit PowerShell, and blocks overlapping runs.
 
+## Collect evidence after an attack
+
+When the audit fails with signs of compromise, run **`Export-NemesIISEvidence.ps1`**
+from this folder before anyone patches, restarts, cleans up or rebuilds the server.
+It saves the evidence an investigation needs into one folder, reads it for signs
+of the attack, and lists the secrets to rotate. It changes nothing on the device
+except creating that folder.
+
+```powershell
+# Collect 14 days of evidence into C:\IR\NemesIIS-<device>-<time>
+.\Export-NemesIISEvidence.ps1
+
+# Start from the first known attack time and also save a .zip
+.\Export-NemesIISEvidence.ps1 -Since '2026-12-09 02:00' -Compress
+```
+
+| Parameter | Default | What it does |
+|---|---|---|
+| `-Mode` | `Auto` | Same as the audit. |
+| `-LookbackDays` | 14 | Days of logs and file changes to collect, 1 to 90. |
+| `-OutputPath` | `C:\IR\NemesIIS-<device>-<time>` | Evidence folder. Must be new or empty. |
+| `-Since` | none | Start time in device local time. Overrides `-LookbackDays`. |
+| `-SkipConfigCopy` | off | Does not copy `web.config`, `appsettings*.json` or the IIS configuration. |
+| `-Compress` | off | Also saves the folder as a `.zip` beside it. |
+| `-PassThru` | off | Also returns the results as an object. |
+
+From an RMM, run it as SYSTEM with a timeout of **120 minutes**, and pass
+settings as script arguments or as environment variables with the same names
+(`LookbackDays`, `Since`, `OutputPath`, `SkipConfigCopy`, `Compress`). A device
+without IIS finishes in seconds with `OK: no IIS, nothing to collect` and
+creates nothing.
+
+**What it collects**, most volatile first:
+
+- Running processes with command lines, TCP connections with their program, and
+  the DNS cache.
+- Exports of the Security, System, Application, Task Scheduler, PowerShell,
+  Sysmon, Microsoft Defender, IIS configuration, WMI, BITS and Remote Desktop
+  session event logs, with locale data so they open on another computer.
+- IIS logs and HTTP.sys error logs from the period, the IIS configuration
+  folder, `machine.config` and the root `web.config`, and Temporary ASP.NET
+  Files and Prefetch files from the period.
+- PowerShell console history of every profile, including service profiles.
+- Every `web.config`, `appsettings*.json` and `connectionStrings.config` under
+  each site, plus copies of web files created or changed in the period.
+- New programs, scripts and attack output files (`o_??????.txt`, `gp.exe`) from
+  the Temp folders, as samples.
+- CSV snapshots of sites, application pools, IIS modules, services, scheduled
+  tasks, local users, Administrators, updates, Run keys, and Defender detections
+  and exclusions.
+
+**What it reports:** programs started by IIS (Security event 4688 and Sysmon
+event 1), attack requests in the IIS logs grouped by client address, account,
+service, task and IIS module changes, new files with owner and SHA-256 hash,
+Defender detections, outside connections grouped by program, and **Secrets To
+Rotate**: config files that hold a fixed machine key or a plain-text password,
+application pools that run as a named account, and a stored automatic logon
+password. Secret values are never printed.
+
+**Results:** exit code 1 and `FAIL:` when it finds signs of the attack (command
+tools started by IIS, attack requests, a NemesIIS Defender detection, attack
+output files, or a published attack task name) or cannot run. `WARN:` when
+evidence is incomplete, a search hit its limit, command lines are not recorded,
+or there are changes to review. The verdict, `Findings.txt` and the last
+`Status:` line all name the evidence folder.
+
+**Protecting the evidence:** the folder is created readable only by
+Administrators and SYSTEM, because copied config files and event logs can hold
+secrets. The `.zip` gets the same permissions before any data is written.
+`Evidence-Hashes.csv` records a SHA-256 hash of every file so later changes can
+be detected. Copy the folder off the server to secure storage, and delete it
+from the server once the investigation is closed.
+
+**Limits:** IIS log search 15 minutes and 10,000 matching requests kept, event
+searches 5 minutes and 5,000 events each, file searches 100,000 files per
+folder, event log exports 10 minutes each, folder copies 30 minutes each,
+hashing 30 minutes. It checks that the drive has room for the logs plus 1 GB
+before copying. Each limit that is reached is named in the report. Children of
+an application pool that runs as NetworkService or LocalSystem are found only
+when `w3wp.exe` started them directly. Prefetch is off by default on Windows
+Server. Microsoft Defender may quarantine the sample copies.
+
 ## Sources
 
 Verified 2026-12-19:
