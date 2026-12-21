@@ -114,7 +114,8 @@ it in unchanged.
 - **Timeout:** 60 minutes. Most servers finish in a few minutes, but the worst
   case on a large, busy server is about 40 minutes: 15 minutes for IIS logs, up to
   5 minutes for each of four event log searches, 1 minute for the update history,
-  then the file scans. A device without IIS finishes in seconds.
+  then the file scans. A device without IIS finishes in seconds, or about a
+  minute when HTTP.sys serves HTTPS and the Windows updates are checked.
 - **Settings:** pass `-LookbackDays` as a script argument, or set an environment
   variable named `LookbackDays` if your tool passes script variables that way.
   Arguments win over environment variables. An invalid value is ignored, the
@@ -124,7 +125,8 @@ it in unchanged.
   results; if your tool can match output text, alert on `Result: WARNING.` too.
 - **Custom field:** the last line of output is `Status: ...`, one line of up to 255
   characters, ready to copy into a device custom field if your tool supports it.
-  When the reasons do not fit, it reads `see script output`.
+  Reasons that do not fit are left out from the end, and it says
+  `more in script output`.
 
 Target IIS servers first, including Exchange Server and SharePoint Server hosts,
 then sort by status for `FAIL:` first.
@@ -141,8 +143,10 @@ then sort by status for `FAIL:` first.
 | CVE-2026-105519 fix missing and an app uses Forms sign-in or URL authorization | 1 | `FAIL: CVE-2026-105519 vulnerable \| 2026-12-19` |
 | Fix waiting for a restart, a fix missing, logs unreadable, or signs to review | 0, warning | `WARN: iis2bleed KB5135566 missing \| logs unreadable \| 2026-12-19` |
 | Patched, no signs of attack | 0 | `OK: patched, no attack signs \| 2026-12-19` |
+| No sign found, but a source could not be read | 0 | `OK: patched, no attack signs \| some checks not possible \| 2026-12-19` |
+| No IIS, HTTP.sys serves HTTPS, iis2bleed update missing | 0, warning | `WARN: iis2bleed KB5135566 missing \| 2026-12-19` |
 | No site runs classic ASP.NET | 0 | `OK: no classic ASP.NET, no attack signs \| 2026-12-19` |
-| IIS not installed | 0 | `OK: not affected, no IIS \| 2026-12-19` |
+| IIS not installed and HTTP.sys serves no HTTPS | 0 | `OK: not affected, no IIS \| 2026-12-19` |
 | Audit error | 1 | `FAIL: NemesIIS audit error \| see script output \| 2026-12-19` |
 
 The report starts with the verdict, then explains each section in plain words:
@@ -167,43 +171,57 @@ active; that needs a restart and breaks gRPC.
 
 ## How it works
 
+Without IIS, the script still checks the iis2bleed update when HTTP.sys is
+listening on a port with an HTTPS binding, because other services use HTTP.sys
+too. Otherwise it stops there.
+
 1. **Reads IIS.** Finds every site and application in `applicationHost.config`
    and each `web.config`, and works out which ones run classic ASP.NET, whether
    legacy path handling is on (from the site, `machine.config`, the root
    `web.config` and the registry), whether `urlLinePragmas` is on, which apps use
    Forms sign-in or URL authorization, whether a machine key or connection string
    password is stored in the file (never printing either), and the HTTP/2, HTTP/3
-   and 8.3 short name settings that iis2bleed relies on.
-2. **Checks the fixes** against the `System.Web.dll` file version and the Windows
+   and 8.3 short name settings that iis2bleed relies on. When
+   `applicationHost.config` cannot be read, it says the sites were not checked
+   and still searches the default IIS log folder.
+2. **Checks the fixes** (an uninstalled update does not count, and a Windows
+   build newer than the fix data is reported as not checked) against the `System.Web.dll` file version and the Windows
    build, not only the update history. A .NET cumulative update counts as
    evidence only for the .NET versions its title names. It works out when each
    fix took effect: from the first restart after the install.
-3. **Searches the IIS and HTTP.sys error logs** for the published attack patterns
+3. **Searches the HTTP.sys error logs, then the IIS logs newest first,** for the
+   published attack patterns, including `..%20` traversal and repeated dot
+   segment padding
    (high confidence: can fail the audit; low confidence: warning only), including
    the NemesIIS worm's `autohunt/` User-Agent, and for iis2bleed probing: a 206
    reply within 10 minutes after the same client's 8.3 short name 404. Each
    request is timed against the moment the fix took effect. A log file that
    cannot be read to the end is listed with its error and warns.
 4. **Searches process and ASP.NET events**: Security event 4688 and Sysmon event 1
-   for command tools started by `w3wp.exe` or by the .NET compilers it starts,
+   for command tools, and programs run from Temp, `Users\Public` or Temporary
+   ASP.NET Files, started by `w3wp.exe` or by the .NET compilers it starts. Other
+   programs `w3wp.exe` started are listed for review. Passwords and tokens are
+   removed from the printed command lines. It also searches
    ASP.NET ViewState verification failures (event code 4009), and System crashes
    with bugcheck 0x3B or 0x12E. Event logs are read newest first.
 5. **Checks compiled pages, Temp and web folders**: App_Web files ASP.NET compiled
-   from 120 seconds before to 60 seconds after an attack request, five or more
+   from 120 seconds before to 60 seconds after an attack request to a classic
+   ASP.NET site served by the pool that owns the file, five or more
    compiles of one page, new files in Windows\Temp and each application pool's
    Temp folder (with their owner), and web files changed in the period.
 6. **Checks persistence, Defender and known artifacts**: new accounts (4720),
    members added to Administrators (4732), new services (7045) and scheduled tasks
-   (4698), IIS global modules outside the Windows, .NET Framework and IIS folders,
-   and `preStartInitList.web` changes. Microsoft Defender detections
+   (4698), IIS global modules that are unsigned, or neither Microsoft signed nor
+   in the Windows, .NET Framework or IIS folders, and `preStartInitList.web`
+   changes. Microsoft Defender detections
    (IISNemes, IISMemLeak, IISLeak) and Defender exclusions that cover IIS or
    ASP.NET folders. Task, web shell, folder and account names published for
    NemesIIS attacks, at any date.
 
 New tasks, services, accounts, Temp files and changed web files only warn when the
 audit also finds an attack signal; otherwise they are listed for information,
-because every patch cycle creates them. An IIS module outside the usual folders,
-and Temp files named `gp.exe` or `o_` plus six letters or digits `.txt`, always
+because every patch cycle creates them. An unexpected IIS module, and Temp files
+named `gp.exe` or `o_` plus six letters or digits `.txt`, always
 warn.
 
 ## Limitations
@@ -212,6 +230,10 @@ warn.
   command lines (Security event 4688) or Sysmon. Before Windows 10 and Server 2016,
   event 4688 has no parent process, and the report says it could not check. Your
   EDR's threat hunting is the better place for a full hunt.
+- An `OK` result ending "Not checked: ..." means no sign was found, but the named
+  sources could not be read. Turn on the missing logging and run it again.
+- Password removal from command lines works by pattern. Read the report before
+  sharing it.
 - A high confidence request means someone sent the published attack. It does not
   prove it worked, because many sites answer 200 to any address. Low confidence
   matches are often normal traffic. Clients behind a shared proxy can match the
@@ -230,7 +252,8 @@ warn.
 - Search limits: Windows Update history 60 seconds, IIS and HTTP.sys logs 15
   minutes, each event log search 5 minutes or 5,000 events, web files 200,000,
   Temp, task and ASP.NET temporary folders 100,000 files each, 100 distinct
-  command lines per tool. A log search that runs out of time warns.
+  command lines per tool. A log or event search that stops early warns, and the
+  oldest entries are the ones not read.
 - Times are shown in the device's local time with its UTC offset.
 - Requires Windows PowerShell 5.1 or later. On older PowerShell (Server 2012 and
   2012 R2) it stops at once with FAILED when IIS is installed, because there is no
