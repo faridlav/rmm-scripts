@@ -266,7 +266,8 @@ warn.
 2026 updates: the .NET Framework update for NemesIIS and the Windows update of
 12-10-2026 for CVE-2026-105519 and iis2bleed. It picks the right KBs for the
 Windows build and .NET version, then checks the build revision, the installed
-hotfixes, the Windows Update history and the updates still being offered.
+hotfixes, the Windows Update history and the updates still being offered. An
+update that was later uninstalled does not count.
 
 ```powershell
 .\Check-NemesIISPatches.ps1
@@ -274,7 +275,8 @@ hotfixes, the Windows Update history and the updates still being offered.
 
 Run it as administrator or SYSTEM. It works on servers and workstations, with or
 without IIS. Exit code 0 means the updates are in place, 1 means one or more
-are missing, not found, or that Microsoft lists no fix for the build. Searching
+are missing or not found, that Microsoft lists no fix for the build, or that the
+build is newer than the script's update list and was not checked. Searching
 Windows Update can take a few minutes. A NOT FOUND update may have been
 replaced by a newer one, so check the update history before patching.
 
@@ -331,14 +333,19 @@ creates nothing.
 
 **What it reports:** programs started by IIS (Security event 4688 and Sysmon
 event 1), attack requests in the IIS logs grouped by client address, account,
-service, task and IIS module changes, new files with owner and SHA-256 hash,
+service and task changes, unsigned or unexpected IIS modules, new files with owner
+and SHA-256 hash,
 Defender detections, outside connections grouped by program, and **Secrets To
 Rotate**: config files that hold a fixed machine key or a plain-text password,
 application pools that run as a named account, and a stored automatic logon
-password. Secret values are never printed.
+password. Secrets found in config files are never printed, and passwords and
+tokens in printed command lines, service paths and task actions show as
+`<removed>`. That removal works by pattern, so read a report before sharing it.
+The copied logs, CSV snapshots and config files in the evidence folder are kept
+unchanged and can contain secrets.
 
 **Results:** exit code 1 and `FAIL:` when it finds signs of the attack (command
-tools started by IIS, attack requests, a NemesIIS Defender detection, attack
+tools, or programs in drop folders such as Temp, started by IIS, attack requests, a NemesIIS Defender detection, attack
 output files, or a published attack task name) or cannot run. `WARN:` when
 evidence is incomplete, a search hit its limit, command lines are not recorded,
 or there are changes to review. The verdict, `Findings.txt` and the last
@@ -351,7 +358,9 @@ secrets. The `.zip` gets the same permissions before any data is written.
 be detected. Copy the folder off the server to secure storage, and delete it
 from the server once the investigation is closed.
 
-**Limits:** IIS log search 15 minutes and 10,000 matching requests kept, event
+**Limits:** IIS log search 15 minutes and 10,000 matching requests kept, newest
+logs first, so a stop drops only the oldest (the report gives the earliest
+match), event
 searches 5 minutes and 5,000 events each, file searches 100,000 files per
 folder, event log exports 10 minutes each, folder copies 30 minutes each,
 hashing 30 minutes. It checks that the drive has room for the logs plus 1 GB

@@ -2,7 +2,8 @@
 # Checks Windows Update for the December 2026 updates that fix NemesIIS
 # (CVE-2026-142748) and the related IIS flaws (CVE-2026-105519 and iis2bleed).
 # Read-only. Works on Windows servers and workstations. Run as administrator
-# or SYSTEM. Exit code 0 means both updates are in place, 1 means they are not.
+# or SYSTEM. Exit code 0 means both updates are in place, 1 means they are not
+# or could not be checked. An uninstalled update does not count.
 
 # .NET Framework update for NemesIIS, by Windows build and .NET version.
 $netKbs = @{
@@ -49,6 +50,14 @@ $hasNet35 = (Get-ItemProperty "$ndp\v3.5" -ErrorAction SilentlyContinue).Install
 "Checked:        $(Get-Date -Format 'MM-dd-yyyy hh:mm tt')"
 ''
 
+$newestKnownBuild = 28000
+if ($build -gt $newestKnownBuild) {
+    '=== Result ==='
+    "Could not be checked. Windows build $build is newer than this script's update"
+    'list. Get the latest version of the script.'
+    exit 1
+}
+
 $winKey = if ($build -eq 26100 -and $isServer) { '26100-Server' } else { "$build" }
 if (-not $winKbs.ContainsKey($winKey)) {
     '=== Result ==='
@@ -65,9 +74,19 @@ try {
     $searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
     $total    = $searcher.GetTotalHistoryCount()
     if ($total -gt 0) {
-        $installed += $searcher.QueryHistory(0, $total) |
-            Where-Object { $_.Operation -eq 1 -and $_.ResultCode -in 2, 3 } |
-            ForEach-Object { $_.Title }
+        # History is newest first, so an uninstall is met before the install it
+        # undid. Operation 2 is an uninstall.
+        $removed = @{}
+        foreach ($entry in $searcher.QueryHistory(0, $total)) {
+            if ($entry.ResultCode -notin 2, 3) { continue }
+            $key = [string]$entry.Title
+            if ($key -match 'KB\d{6,8}') { $key = $Matches[0] }
+            if ($entry.Operation -eq 2) {
+                $removed[$key] = $true
+            } elseif (-not $removed.ContainsKey($key)) {
+                $installed += $entry.Title
+            }
+        }
     }
     $waiting = @($searcher.Search('IsInstalled=0').Updates | ForEach-Object { $_.Title })
 } catch {

@@ -125,7 +125,8 @@
       w3wp.exe itself started them.
       Attack requests in IIS logs: a quote followed by ,1), the ASP.NET admin
       page path, a WinSxS path to default.aspx, VB.NET code (Shared Sub New,
-      Sub R(__ctrl), #Const P=1), a cookieless token with path traversal, a
+      Sub R(__ctrl), #Const P=1), a cookieless token with path traversal
+      (including ".." followed by spaces), a
       GET for /o_ and six letters or digits .txt, and the User-Agent autohunt/
       of the NemesIIS worm. Any match fails the run. W3C log times are UTC and
       are shown in device local time.
@@ -301,10 +302,16 @@ $CommandTools = @('cmd.exe', 'powershell.exe', 'pwsh.exe', 'whoami.exe', 'net.ex
     'rundll32.exe', 'regsvr32.exe', 'mshta.exe', 'cscript.exe', 'wscript.exe',
     'wmic.exe', 'curl.exe', 'reg.exe', 'sc.exe', 'schtasks.exe', 'hostname.exe',
     'ping.exe', 'dsquery.exe', 'netstat.exe', 'route.exe', 'findstr.exe', 'arp.exe',
-    'msbuild.exe')
+    'msbuild.exe', 'appcmd.exe', 'aspnet_regiis.exe', 'wevtutil.exe',
+    'installutil.exe', 'certreq.exe', 'iis.exe', 'iisadmin.exe', 'iisadmin.exe.exe',
+    'dll.exe')
+# A program IIS starts from one of these folders is treated like a command tool.
+$DropFolderPattern = ('\\Windows\\Temp\\|\\AppData\\Local\\Temp\\|\\Users\\Public\\|' +
+    '\\Temporary ASP\.NET Files\\')
 # Programs IIS starts on its own when it compiles pages or reports a crash.
 $ExpectedChildren = @('csc.exe', 'vbc.exe', 'cvtres.exe', 'conhost.exe',
-    'werfault.exe', 'aspnet_compiler.exe')
+    'werfault.exe', 'aspnet_compiler.exe', 'wermgr.exe', 'dotnet.exe',
+    'php-cgi.exe', 'dllhost.exe')
 $WorkerPattern = '\\inetsrv\\w3wp\.exe$'
 $ConfigNamePattern = ('^(?:web\.config|appsettings(?:\.[\w-]+)?\.json|' +
     'connectionstrings\.config)$')
@@ -329,7 +336,7 @@ $AttackPatterns = [ordered]@{
         'Sub(?:\+|%20| )R(?:\(|%28)__ctrl(?:\)|%29)|' +
         '(?:#|%23)Const(?:\+|%20| )P(?:=|%3D)1')
     'a cookieless token with path traversal' = ('\([A-Z]\([^)]*\)\).*' +
-        '(?:\.\.[\\/]|/\.\.\./|%2E%2E|\.\.(?:\?| |$))')
+        '(?:\.\.[\\/]|\.\.(?:%20|\+)+[\\/]|/\.\.\./|%2E%2E|\.\.(?:\?| |$))')
     'a request for an o_ output file'        = '(?-i)/o_[a-z0-9]{6}\.txt(?: |$)'
     'the NemesIIS Autohunt worm User-Agent'  = 'autohunt/'
 }
@@ -819,6 +826,85 @@ function Test-UnderFolder {
     return $false
 }
 
+# Helper: true when a program IIS started is a command tool or a known loader,
+# or runs from a folder where attackers drop programs.
+function Test-CommandTool {
+    param([string]$ProcessPath, [string]$Leaf)
+
+    if ($CommandTools -contains $Leaf -or $ProcessPath -match $DropFolderPattern) {
+        return $true
+    }
+    return ($Leaf -eq 'dllhost.exe' -and
+        $ProcessPath -notmatch '\\(?:System32|SysWOW64)\\dllhost\.exe$')
+}
+
+# Helper: Microsoft, Unsigned, Other or Unknown for a module file.
+function Get-SignerKind {
+    param([string]$Path)
+
+    try {
+        $signature = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+    }
+    catch {
+        return 'Unknown'
+    }
+    if ([string]$signature.Status -eq 'NotSigned') {
+        return 'Unsigned'
+    }
+    if ([string]$signature.Status -eq 'Valid' -and
+        $signature.SignerCertificate.Subject -match 'O=Microsoft Corporation') {
+        return 'Microsoft'
+    }
+    return 'Other'
+}
+
+# Helper: replace passwords and tokens in a command line before it is printed.
+# Matching against attack markers happens earlier, on the unchanged text.
+function Hide-SecretText {
+    param([string]$Text)
+
+    $value = '("[^"]*"|''[^'']*''|[^\s&|<>;"'']+)'
+    $rules = @(
+        ('(\bnet1?(?:\.exe)?"?\s+user\s+(?:"[^"]*"|[^\s/]+)\s+)(?![/&|>])' + $value),
+        ('(\bnet1?(?:\.exe)?"?\s+use\b[^&|>]*?\\\\[^\s"]+"?\s+)(?![/&|>])' + $value),
+        ('(\s/user:\S+\s+)(?![/&|>])' + $value),
+        ('(\s/(?:password|pass|pwd|rp)(?::|\s+))(?!/)' + $value),
+        ('(\s/p(?::|\s+))(?!/)(?![A-Za-z_]+=)' + $value),
+        ('(\s--?(?:password|passwd|pwd|pass|token|secret|api-?key|client-?secret)' +
+            '(?:\s+|[=:]))' + $value),
+        ('(\b(?:password|passwd|pwd|secret|token|apikey|accountkey|sharedaccesskey)' +
+            '\s*=\s*)' + $value),
+        ('(ConvertTo-SecureString\s+(?:-String\s+)?)' + $value),
+        ('(\b(?:sqlcmd|osql|bcp)(?:\.exe)?"?\s.*?\s(?-i:-P)\s*)' + $value),
+        ('(\b(?:Bearer|Basic)\s+)' + '([A-Za-z0-9._~+/=-]{8,})'),
+        '(://[^/\s:@"]+:)([^/\s@"]+)(?=@)')
+    $options = [System.Text.RegularExpressions.RegexOptions]'IgnoreCase'
+    foreach ($rule in $rules) {
+        $Text = [regex]::Replace($Text, $rule, '${1}<removed>', $options)
+    }
+    return $Text
+}
+
+# Helper: the one line Status value. Reasons that do not fit in 255 characters
+# are left out from the end; the evidence folder is always kept.
+function Get-StatusText {
+    param([string]$Status, [string[]]$Parts, [string]$Folder, [string]$Date)
+
+    $full = "${Status}: " + ((@($Parts) + $Folder + $Date) -join ' | ')
+    if ($full.Length -le 255) {
+        return $full
+    }
+    $tail = "more in script output | $Folder | $Date"
+    $text = "${Status}: "
+    foreach ($part in $Parts) {
+        if (($text + "$part | " + $tail).Length -gt 255) {
+            break
+        }
+        $text += "$part | "
+    }
+    return $text + $tail
+}
+
 # Helper: read events newest first with a time budget and a count limit.
 # Returns the records kept, how many were read, and whether the read stopped early.
 function Read-EventRecords {
@@ -1306,7 +1392,8 @@ try {
             ForEach-Object { [int]$_.ProcessId })
     $liveChildren = @($processes | Where-Object {
             $workerIds -contains [int]$_.ParentProcessId -and
-            $ExpectedChildren -notcontains $_.Name.ToLowerInvariant() })
+            ($ExpectedChildren -notcontains $_.Name -or
+                (Test-CommandTool $_.ExecutablePath $_.Name)) })
     $connections = @(Get-NetTCPConnection -ErrorAction SilentlyContinue |
             Where-Object { $_.State -eq 'Established' -or $_.State -eq 'Listen' })
     $connectionRows = @($connections | ForEach-Object {
@@ -1869,8 +1956,10 @@ try {
                 CreationTime  = $null
                 LastWriteTime = $null
                 Sha256        = ''
+                Signer        = 'Unknown'
             }
             if ($null -ne $moduleFile) {
+                $moduleRow.Signer = Get-SignerKind -Path $_.Image
                 $moduleRow.CreationTime = $moduleFile.CreationTime
                 $moduleRow.LastWriteTime = $moduleFile.LastWriteTime
                 $moduleRow.Sha256 = Get-Sha256 -Path $_.Image
@@ -1963,9 +2052,10 @@ try {
             })
     }
     $null = Save-Csv -Rows @($childRows | Sort-Object Time) -Name 'IisChildProcesses.csv'
-    $commandHits = @($childRows | Where-Object { $CommandTools -contains $_.Leaf })
+    $commandHits = @($childRows | Where-Object {
+            Test-CommandTool $_.Process $_.Leaf })
     $otherChildren = @($childRows | Where-Object {
-            $CommandTools -notcontains $_.Leaf -and
+            -not (Test-CommandTool $_.Process $_.Leaf) -and
             $ExpectedChildren -notcontains $_.Leaf })
     $expectedCount = $childRows.Count - $commandHits.Count - $otherChildren.Count
     $markerHits = [System.Collections.Generic.List[string]]::new()
@@ -1978,7 +2068,7 @@ try {
         }
     }
     $liveCommandChildren = @($liveChildren | Where-Object {
-            $CommandTools -contains $_.Name.ToLowerInvariant() })
+            Test-CommandTool $_.ExecutablePath $_.Name })
 
     # Read the process creation audit settings that decide what 4688 can show.
     $auditpolPath = Join-Path -Path $NativeSystem32 -ChildPath 'auditpol.exe'
@@ -2036,8 +2126,8 @@ try {
         }
         return ''
     }
-    foreach ($logRoot in $logRoots) {
-        if ($logStopped -or -not (Test-Path -LiteralPath $logRoot)) {
+    $logFiles = @(foreach ($logRoot in $logRoots) {
+        if (-not (Test-Path -LiteralPath $logRoot)) {
             continue
         }
         $logParams = @{
@@ -2048,92 +2138,97 @@ try {
             Force       = $true
             ErrorAction = 'SilentlyContinue'
         }
-        $logFiles = @(Get-ChildItem @logParams |
-                Where-Object { $_.LastWriteTime -ge $script:StartTime } |
-                Sort-Object LastWriteTime)
-        foreach ($logFile in $logFiles) {
-            if ($logClock.Elapsed.TotalSeconds -gt $LogScanBudgetSeconds) {
-                $logStopped = $true
-                break
-            }
-            $logFilesRead++
-            $siteName = $siteById[$logFile.Directory.Name]
-            if ([string]::IsNullOrWhiteSpace($siteName)) {
-                $siteName = $logFile.Directory.Name
-            }
-            $fieldIndex = @{}
-            $stream = $null
-            $reader = $null
-            try {
-                $stream = [System.IO.FileStream]::new($logFile.FullName,
-                    [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $shareMode)
-                $reader = [System.IO.StreamReader]::new($stream)
-                while ($null -ne ($line = $reader.ReadLine())) {
-                    if ($line.StartsWith('#')) {
-                        if ($line.StartsWith('#Fields:')) {
-                            $fieldIndex = @{}
-                            $names = $line.Substring(8).Trim() -split ' '
-                            for ($i = 0; $i -lt $names.Count; $i++) {
-                                $fieldIndex[$names[$i]] = $i
-                            }
-                        }
-                        continue
-                    }
-                    if (-not $anyAttack.IsMatch($line)) {
-                        continue
-                    }
-                    $requestTotal++
-                    if ($requests.Count -ge $RequestKeepLimit) {
-                        continue
-                    }
-                    $rawLines.Add("$($logFile.FullName): $line")
-                    $parts = $line -split ' '
-                    $timeUtc = $null
-                    $dateText = & $getField 'date'
-                    $clockText = & $getField 'time'
-                    if ($dateText -ne '' -and $clockText -ne '') {
-                        $parsedTime = [datetime]::MinValue
-                        $isParsed = [datetime]::TryParseExact("$dateText $clockText",
-                            $w3cFormat, $invariant, $utcStyles, [ref]$parsedTime)
-                        if ($isParsed) {
-                            $timeUtc = [datetime]::SpecifyKind($parsedTime,
-                                [DateTimeKind]::Utc)
+        Get-ChildItem @logParams |
+            Where-Object { $_.LastWriteTime -ge $script:StartTime }
+    })
+    # Newest first across all folders, so a time limit drops only the oldest logs.
+    $firstAttackUtc = $null
+    foreach ($logFile in @($logFiles | Sort-Object LastWriteTime -Descending)) {
+        if ($logClock.Elapsed.TotalSeconds -gt $LogScanBudgetSeconds) {
+            $logStopped = $true
+            break
+        }
+        $logFilesRead++
+        $siteName = $siteById[$logFile.Directory.Name]
+        if ([string]::IsNullOrWhiteSpace($siteName)) {
+            $siteName = $logFile.Directory.Name
+        }
+        $fieldIndex = @{}
+        $stream = $null
+        $reader = $null
+        try {
+            $stream = [System.IO.FileStream]::new($logFile.FullName,
+                [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $shareMode)
+            $reader = [System.IO.StreamReader]::new($stream)
+            while ($null -ne ($line = $reader.ReadLine())) {
+                if ($line.StartsWith('#')) {
+                    if ($line.StartsWith('#Fields:')) {
+                        $fieldIndex = @{}
+                        $names = $line.Substring(8).Trim() -split ' '
+                        for ($i = 0; $i -lt $names.Count; $i++) {
+                            $fieldIndex[$names[$i]] = $i
                         }
                     }
-                    $matched = @()
-                    for ($i = 0; $i -lt $patternRegexes.Count; $i++) {
-                        if ($patternRegexes[$i].IsMatch($line)) {
-                            $matched += $patternNames[$i]
-                        }
+                    continue
+                }
+                if (-not $anyAttack.IsMatch($line)) {
+                    continue
+                }
+                $requestTotal++
+                $parts = $line -split ' '
+                $timeUtc = $null
+                $dateText = & $getField 'date'
+                $clockText = & $getField 'time'
+                if ($dateText -ne '' -and $clockText -ne '') {
+                    $parsedTime = [datetime]::MinValue
+                    $isParsed = [datetime]::TryParseExact("$dateText $clockText",
+                        $w3cFormat, $invariant, $utcStyles, [ref]$parsedTime)
+                    if ($isParsed) {
+                        $timeUtc = [datetime]::SpecifyKind($parsedTime,
+                            [DateTimeKind]::Utc)
                     }
-                    $clientIp = & $getField 'c-ip'
-                    if ($clientIp -eq '') {
-                        $clientIp = 'unknown client'
+                }
+                if ($null -ne $timeUtc -and
+                    ($null -eq $firstAttackUtc -or $timeUtc -lt $firstAttackUtc)) {
+                    $firstAttackUtc = $timeUtc
+                }
+                if ($requests.Count -ge $RequestKeepLimit) {
+                    continue
+                }
+                $rawLines.Add("$($logFile.FullName): $line")
+                $matched = @()
+                for ($i = 0; $i -lt $patternRegexes.Count; $i++) {
+                    if ($patternRegexes[$i].IsMatch($line)) {
+                        $matched += $patternNames[$i]
                     }
-                    $requests.Add([pscustomobject]@{
-                            TimeUtc   = $timeUtc
-                            Site      = $siteName
-                            ClientIp  = $clientIp
-                            Method    = & $getField 'cs-method'
-                            UriStem   = & $getField 'cs-uri-stem'
-                            UriQuery  = & $getField 'cs-uri-query'
-                            Status    = & $getField 'sc-status'
-                            UserAgent = & $getField 'cs(User-Agent)'
-                            Patterns  = ($matched -join '; ')
-                            LogFile   = $logFile.FullName
-                        })
                 }
+                $clientIp = & $getField 'c-ip'
+                if ($clientIp -eq '') {
+                    $clientIp = 'unknown client'
+                }
+                $requests.Add([pscustomobject]@{
+                        TimeUtc   = $timeUtc
+                        Site      = $siteName
+                        ClientIp  = $clientIp
+                        Method    = & $getField 'cs-method'
+                        UriStem   = & $getField 'cs-uri-stem'
+                        UriQuery  = & $getField 'cs-uri-query'
+                        Status    = & $getField 'sc-status'
+                        UserAgent = & $getField 'cs(User-Agent)'
+                        Patterns  = ($matched -join '; ')
+                        LogFile   = $logFile.FullName
+                    })
             }
-            catch {
-                $logFailures.Add("$($logFile.FullName) ($($_.Exception.Message))")
+        }
+        catch {
+            $logFailures.Add("$($logFile.FullName) ($($_.Exception.Message))")
+        }
+        finally {
+            if ($null -ne $reader) {
+                $reader.Dispose()
             }
-            finally {
-                if ($null -ne $reader) {
-                    $reader.Dispose()
-                }
-                elseif ($null -ne $stream) {
-                    $stream.Dispose()
-                }
+            elseif ($null -ne $stream) {
+                $stream.Dispose()
             }
         }
     }
@@ -2190,10 +2285,13 @@ try {
     if (${env:ProgramFiles(x86)}) {
         $expectedModuleRoots += "${env:ProgramFiles(x86)}\IIS"
     }
-    $outsideModules = @($moduleRows | Where-Object {
+    # Exchange and SharePoint load Microsoft modules from their own folders.
+    $unexpectedModules = @($moduleRows | Where-Object {
             $imagePath = [string]$_.Image
-            -not (Test-UnderFolder -Path $imagePath -Folders $expectedModuleRoots) })
-    $changedOutsideModules = @($outsideModules | Where-Object {
+            $inside = Test-UnderFolder -Path $imagePath -Folders $expectedModuleRoots
+            $_.Signer -eq 'Unsigned' -or
+            (-not $inside -and $_.Signer -ne 'Microsoft') })
+    $changedModules = @($unexpectedModules | Where-Object {
             ($null -ne $_.CreationTime -and $_.CreationTime -ge $script:StartTime) -or
             ($null -ne $_.LastWriteTime -and $_.LastWriteTime -ge $script:StartTime) })
 
@@ -2247,8 +2345,8 @@ try {
         $warnings.Add('Accounts, services or tasks changed in the period. Check them.')
         $statusParts.Add('persistence to review')
     }
-    if ($changedOutsideModules.Count -gt 0) {
-        $warnings.Add('An IIS module outside the usual folders changed in the period.')
+    if ($changedModules.Count -gt 0) {
+        $warnings.Add('An unexpected IIS module changed in the period.')
         $statusParts.Add('IIS module changed')
     }
     if ($weakTasks.Count -gt 0 -or $knownAccountFound) {
@@ -2383,7 +2481,8 @@ try {
         foreach ($group in $childGroups) {
             $times = @($group.Group | Sort-Object Time)
             $kindText = 'review'
-            if ($CommandTools -contains $group.Name) {
+            if (@($group.Group | Where-Object {
+                        Test-CommandTool $_.Process $_.Leaf }).Count -gt 0) {
                 $kindText = 'COMMAND TOOL'
             }
             elseif ($ExpectedChildren -contains $group.Name) {
@@ -2398,7 +2497,7 @@ try {
                         Select-Object -ExpandProperty CommandLine -Unique)
                 $shownLines = @($lines | Select-Object -First $CommandLinesShown)
                 foreach ($commandLine in $shownLines) {
-                    Add-Detail "Command: $commandLine"
+                    Add-Detail "Command: $(Hide-SecretText -Text $commandLine)"
                 }
                 $hiddenCount = $lines.Count - $shownLines.Count
                 if ($hiddenCount -gt 0) {
@@ -2411,7 +2510,7 @@ try {
             $liveText = "$($liveChild.Name) (PID $($liveChild.ProcessId))"
             Add-Text -Text "Running now: $liveText, started by w3wp.exe"
             if ($liveChild.CommandLine) {
-                Add-Detail "Command: $($liveChild.CommandLine)"
+                Add-Detail "Command: $(Hide-SecretText -Text $liveChild.CommandLine)"
             }
         }
         if ($expectedCount -gt 0) {
@@ -2466,8 +2565,13 @@ try {
         }
         if ($requestTotal -gt $requests.Count) {
             Add-Blank
-            Add-Text -Text ("Only the first $RequestKeepLimit of $requestTotal " +
-                'matching requests are listed. The copied IIS logs hold all of them.')
+            $earliestText = 'unknown'
+            if ($null -ne $firstAttackUtc) {
+                $earliestText = Format-DeviceTime $firstAttackUtc
+            }
+            Add-Text -Text ("Only $RequestKeepLimit of $requestTotal matching " +
+                'requests are listed, from the newest logs first. The earliest match ' +
+                "was at $earliestText. The copied IIS logs hold all of them.")
         }
         Add-Blank
         Add-Text -Text ('Every listed log line is in AttackRequests.txt and ' +
@@ -2475,8 +2579,8 @@ try {
     }
     if ($logStopped) {
         $budgetMinutes = $LogScanBudgetSeconds / 60
-        Add-Text -Text ("The log search stopped after $budgetMinutes minutes. Search " +
-            'the copied logs for the rest.')
+        Add-Text -Text ("The log search stopped after $budgetMinutes minutes, so " +
+            'the oldest logs were not searched. Search the copied logs for the rest.')
     }
     foreach ($logFailure in $logFailures) {
         Add-Text -Text "Could not read: $logFailure"
@@ -2521,7 +2625,8 @@ try {
     foreach ($record in @($serviceSearch.Records | Sort-Object Time)) {
         Add-Text -Text ("$(Format-DeviceTime $record.Time) Service installed: " +
             "$($record.Fields['ServiceName'])") -Indent 2
-        Add-Detail "Program: $($record.Fields['ImagePath'])"
+        $imageText = Hide-SecretText -Text $record.Fields['ImagePath']
+        Add-Detail "Program: $imageText"
         Add-Detail "Account: $($record.Fields['AccountName'])"
     }
     Add-Blank
@@ -2555,24 +2660,24 @@ try {
     foreach ($task in @($strongTasks) + @($weakTasks)) {
         $taskName = "$($task.TaskPath)$($task.TaskName)"
         Add-Text -Text "Task named like the NemesIIS attack: $taskName"
-        Add-Detail "Runs: $($task.Actions)"
+        Add-Detail "Runs: $(Hide-SecretText -Text $task.Actions)"
     }
     if ($knownAccountFound) {
         Add-Text -Text "Account named like the NemesIIS attack: $KnownAccount"
     }
     Add-Blank
-    if ($outsideModules.Count -eq 0) {
+    if ($unexpectedModules.Count -eq 0) {
         $moduleText = Get-CountText $moduleRows.Count 'module' 'modules'
-        Add-Text -Text ("All $moduleText in the IIS global module list load from the " +
-            'Windows, .NET Framework or IIS folders.')
+        Add-Text -Text ("No unsigned or unexpected module among $moduleText in the " +
+            'IIS global module list.')
     }
-    foreach ($module in $outsideModules) {
+    foreach ($module in $unexpectedModules) {
         $changedText = 'not changed in the period'
-        if ($changedOutsideModules -contains $module) {
+        if ($changedModules -contains $module) {
             $changedText = 'CHANGED in the period'
         }
-        Add-Text -Text "IIS module outside the usual folders: $($module.Name)"
-        Add-Detail "File: $($module.Image) ($changedText)"
+        Add-Text -Text "Unexpected IIS module: $($module.Name)"
+        Add-Detail "File: $($module.Image) ($changedText, signer: $($module.Signer))"
     }
 
     # Section: new files.
@@ -2792,13 +2897,9 @@ try {
         $statusLevel = 'OK'
         $exitCode = 0
     }
-    $statusParts.Add($script:EvidenceRoot)
-    $statusParts.Add($stamp)
-    $statusValue = "${statusLevel}: " + ($statusParts -join ' | ')
-    if ($statusValue.Length -gt 255) {
-        $statusValue = ("${statusLevel}: see script output | $($script:EvidenceRoot) | " +
-            $stamp)
-    }
+    $statusParams = @{ Status = $statusLevel; Parts = $statusParts.ToArray()
+        Folder = $script:EvidenceRoot; Date = $stamp }
+    $statusValue = Get-StatusText @statusParams
     if ($statusValue.Length -gt 255) {
         $statusValue = "${statusLevel}: see script output | $stamp"
     }
